@@ -1,66 +1,94 @@
 /* =============================================================================
    BRAND TOKENS: change the look of the whole app here, and only here.
 
-   These are NEUTRAL PLACEHOLDERS because no brand values were provided yet.
-   Replace each value marked  <-- BRAND  with your own:
-     - Primary colour            --color-primary
-     - Secondary / accent        --color-accent
-     - Background / surface / text
-     - Heading + body fonts      --font-heading / --font-body
-                                 (self-host in /public/fonts or add a Google Fonts
-                                  <link> in index.html, keep the fallbacks)
-     - Logo                      replace /public/icons/logo.svg (same name)
-     - Corner radius, spacing, button style
-   Tone of voice lives in the copy in src/views/*.ts (look for "COPY:").
-   Keep text/background pairs at WCAG AA contrast (4.5:1 for body text).
+   Source: Maker's Asylum "Make Break Create" brand kit (makebreakcreate.xyz).
+   Rules we follow from it:
+     - Yellow, (off-)white and (near-)black do almost all the work.
+       Never pure #fff / #000: grounds are #F3F3EE and #1A1A20.
+     - Yellow #FFD60A is THE brand colour. Text on yellow is always #0D0D12.
+     - Red / green / orange / purple / blue are highlights only. In this app
+       they appear ONLY where meaning needs them: errors and Stop (red),
+       "done" (green). Never large backgrounds, never body text.
+     - Square corners everywhere, 2px solid borders, hard offset shadows (no blur).
+     - Unbounded for headings, Inter for body, JetBrains Mono for labels/buttons.
+       Fonts are loaded from Google Fonts in index.html (fallbacks kept).
+     - Logo: /public/icons/ma-logo.png (light grounds), ma-symbol.png (small spaces).
    ============================================================================= */
 :root {
-  /* colours */
-  --color-primary: #1f5eff;          /* <-- BRAND primary */
-  --color-primary-contrast: #ffffff; /* text on primary */
-  --color-primary-soft: #e7eeff;
-  --color-accent: #ff7a1a;           /* <-- BRAND secondary / accent */
-  --color-accent-contrast: #1a1a1a;
+  /* ---- raw brand palette (from the kit) ---- */
+  --brand-yellow: #ffd60a;
+  --brand-ink: #0d0d12;        /* text, and text on yellow */
+  --brand-ink-2: #50505c;      /* secondary text */
+  --brand-charcoal: #1a1a20;   /* borders, bars, hard shadows */
+  --brand-offwhite: #f3f3ee;   /* page ground */
+  --brand-card: #fafaf6;
+  --brand-bg-2: #eaeae3;
+  --brand-bar-ink: #f2f2ec;    /* text on a charcoal bar */
+  /* highlights: use only when meaning requires it */
+  --brand-red: #ff2e4d;
+  --brand-green: #00c46a;
 
-  --color-bg: #f5f6f8;               /* <-- BRAND background */
-  --color-surface: #ffffff;          /* <-- BRAND surface (cards, sheets) */
-  --color-surface-2: #eef0f3;
-  --color-text: #15171a;             /* <-- BRAND text */
-  --color-text-muted: #5b6270;
-  --color-border: #d9dde3;
+  /* ---- semantic colours used by app.css ---- */
+  --color-primary: var(--brand-yellow);
+  --color-primary-contrast: var(--brand-ink);
+  --color-primary-soft: #fff4b8;
+  --color-accent: var(--brand-charcoal);       /* focus rings, flashes */
+  --color-accent-contrast: var(--brand-bar-ink);
 
-  /* status colours (used for request + printer states) */
-  --color-ok: #137a3f;      --color-ok-soft: #e3f5ea;
-  --color-warn: #8a5a00;    --color-warn-soft: #fff3d6;
-  --color-danger: #b42318;  --color-danger-soft: #fde8e6;
-  --color-info: #1f5eff;    --color-info-soft: #e7eeff;
-  --color-idle: #5b6270;    --color-idle-soft: #eef0f3;
+  --color-bg: var(--brand-offwhite);
+  --color-surface: var(--brand-card);
+  --color-surface-2: var(--brand-bg-2);
+  --color-text: var(--brand-ink);
+  --color-text-muted: var(--brand-ink-2);
+  --color-border: var(--brand-charcoal);
+  --color-hairline: #d6d6cd;                   /* list dividers inside a card */
+  --color-bar: var(--brand-charcoal);
+  --color-bar-ink: var(--brand-bar-ink);
+
+  /* status: mostly yellow/black; red and green only where meaning needs them.
+     *-text values are darkened so they pass WCAG AA as text on light grounds. */
+  --color-ok: var(--brand-green);     --color-ok-text: #00703c;   --color-ok-soft: #e3f6ea;
+  --color-warn: var(--brand-yellow);  --color-warn-text: var(--brand-ink); --color-warn-soft: #fff4b8;
+  --color-danger: var(--brand-red);   --color-danger-text: #b3001e; --color-danger-soft: #ffe5e9;
+  --color-info: var(--brand-yellow);  --color-info-text: var(--brand-ink); --color-info-soft: #fff4b8;
+  --color-idle: var(--brand-ink-2);   --color-idle-text: var(--brand-ink-2); --color-idle-soft: var(--brand-bg-2);
 
   /* typography */
-  --font-heading: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; /* <-- BRAND heading font */
-  --font-body: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; /* <-- BRAND body font */
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-heading: Unbounded, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-body: Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --text-xs: 0.75rem;
   --text-sm: 0.875rem;
   --text-md: 1rem;
-  --text-lg: 1.25rem;
-  --text-xl: 1.6rem;
-  --weight-heading: 700;
+  --text-lg: 1.2rem;
+  --text-xl: 1.55rem;
+  --weight-heading: 800;
+  --heading-tracking: -0.01em;
+  --label-tracking: 0.05em;            /* mono labels/buttons, uppercase */
 
-  /* shape + spacing */
-  --radius-sm: 8px;                  /* <-- BRAND corner radius */
-  --radius-md: 14px;
-  --radius-lg: 22px;
-  --radius-pill: 999px;              /* buttons: set to var(--radius-sm) for square-ish buttons */
+  /* shape + spacing: the brand is square */
+  --radius-sm: 0px;
+  --radius-md: 0px;
+  --radius-lg: 0px;
+  --radius-pill: 0px;
+  --radius-dot: 9999px;                /* only true circles (status dots) */
+  --border-w: 2px;
+  --skew: -14deg;                      /* slanted bars and highlight marks */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
   --space-5: 24px;
   --space-6: 32px;
-  --tap: 48px;                       /* minimum tap target (>= 44px) */
-  --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.06), 0 1px 3px rgba(16, 24, 40, 0.1);
-  --shadow-2: 0 8px 24px rgba(16, 24, 40, 0.16);
+  --tap: 48px;                         /* minimum tap target (>= 44px) */
+  --shadow-sm: 3px 3px 0 var(--brand-charcoal);
+  --shadow-md: 4px 4px 0 var(--brand-charcoal);
+  --shadow-hover: 6px 6px 0 var(--brand-charcoal);
+  --shadow-press: 1px 1px 0 var(--brand-charcoal);
+  --shadow-lg: 8px 8px 0 var(--brand-charcoal);
+  --shadow-yellow: 8px 8px 0 var(--brand-yellow);
+  --shadow-1: none;                    /* cards rely on their 2px border */
+  --shadow-2: var(--shadow-lg);        /* sheets and toasts */
   --nav-height: 64px;
   --max-width: 960px;
 }

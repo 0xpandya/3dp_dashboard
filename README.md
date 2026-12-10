@@ -168,8 +168,12 @@ never sends a print command.
 
 ## Branding
 All colours, fonts, radii and spacing are CSS custom properties in **`web/src/tokens.css`**
-(currently a neutral placeholder theme, each value marked `<-- BRAND`). Replace
-`web/public/icons/logo.svg` and the PNG icons with your logo. Maker-facing wording lives in
+and follow Maker's Asylum's **Make Break Create** brand kit: yellow `#FFD60A`, off-white `#F3F3EE`
+and charcoal/ink `#1A1A20`/`#0D0D12` do the work; red and green appear only for errors/Stop
+and "done". Square corners, 2px borders, hard offset shadows, Unbounded / Inter / JetBrains Mono
+(Google Fonts, linked in `web/index.html`). Logos are in `web/public/icons/` (`ma-logo.png`,
+`ma-symbol.png`); the app icons are generated from the symbol. These are the kit's web-size PNGs,
+so swap in print vectors from the Frontify style guide for sharper install icons. Maker-facing wording lives in
 `web/src/logic/status.ts` and `web/src/views/maker.ts` (search for `COPY:`).
 
 ## Tests

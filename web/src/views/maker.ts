@@ -13,8 +13,9 @@ export function mountJoin(ctx: Ctx) {
   const demo = ctx.api.mode === "demo";
   ctx.main.innerHTML = html`
     <form class="card join stack" id="join" novalidate>
-      <img class="logo-lg" src="${import.meta.env.BASE_URL}icons/logo.svg" alt="">
-      <h1 class="center">Print something of your own</h1>
+      <img class="logo-lg" src="${import.meta.env.BASE_URL}icons/ma-logo.png" alt="Maker's Asylum">
+      <p class="kicker center">// Quick Print</p>
+      <h1 class="center">Print something of your <mark class="hl">own</mark></h1>
       <p class="center muted">Pick a design, we print it, you take it home.</p>
       <label class="field">Your name
         <input type="text" name="name" autocomplete="given-name" maxlength="40" required placeholder="e.g. Priya">
