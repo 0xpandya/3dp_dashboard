@@ -1,2 +1,186 @@
-# 3dp_dashboard
-Dashboard for 3D printers at the Maker's Asylum
+# Quick Print
+
+Walk-in visitors ("Makers") pick a pre-sliced design on their phone and request a print.
+Lab staff ("Admins") approve, monitor and stop prints from a realtime dashboard. A small
+Python **print bridge** on the lab LAN talks to the Bambu Lab printers (A1, A1 mini, P1S),
+and can auto-start jobs on the P1S once its camera confirms the build plate is clear.
+
+```
+ phones / kiosk ──► GitHub Pages (static PWA, web/) ──► Supabase (Postgres, Auth, Realtime, Storage)
+                                                              ▲
+                                    lab LAN                   │ service-role key (LAN only)
+ Bambu A1 / A1 mini / P1S ◄─ MQTT/FTPS/camera ─► print bridge (bridge/, Python) ──► ntfy / Telegram
+```
+
+**Try it now, no setup:** the site runs in *demo mode* whenever no Supabase keys are
+configured. Everything (printers, auto-print, approvals) is simulated in your browser.
+Event code `MAKE2026`. Open one tab as a Maker and a second tab at `#/admin/login`
+(any email/password) to play both roles.
+
+| Folder | What's in it |
+|---|---|
+| `web/` | Vite + vanilla TypeScript PWA. `src/tokens.css` = all brand values |
+| `supabase/` | `schema.sql`, `policies.sql`, `seed.sql`, SQL tests |
+| `bridge/` | Print bridge: Bambu LAN client, MockPrinter, auto-print, Dockerfile, systemd unit |
+| `tools/` | `ingest_catalog.py`: turns a folder of sliced `.gcode.3mf` files into catalog entries |
+| `docs/` | [Event day runbook](docs/runbook.md), [Bambu LAN notes](docs/bambu-lan.md), [notifications](docs/notifications.md), [architecture](docs/architecture.md) |
+
+---
+
+## Setup, step by step
+
+### 1. Create a Supabase project
+1. Create a free project at [supabase.com](https://supabase.com).
+2. **Authentication → Sign In / Providers**: turn on **Allow anonymous sign-ins** (Makers are
+   anonymous users, no password). Keep **Email** on for admins. Consider turning on CAPTCHA
+   protection for extra abuse protection.
+3. **Authentication → URL Configuration**: set *Site URL* to your Pages URL
+   (e.g. `https://0xpandya.github.io/3dp_dashboard/`) and add it to *Redirect URLs*
+   (needed for admin magic links).
+4. Note from **Project Settings → API**: the Project URL, the `anon` public key (for the web
+   app) and the `service_role` key (for the bridge only, keep it secret).
+
+### 2. Create the database
+In **SQL Editor**, run these files in order (each is safe to re-run):
+1. `supabase/schema.sql`: tables, state machine, RPCs, realtime publication
+2. `supabase/policies.sql`: Row Level Security + storage buckets (`thumbnails`, `designs`, `snapshots`)
+3. `supabase/seed.sql`: the three printers, demo designs, default settings (event code `MAKE2026`)
+
+Change the event code later in the admin Settings page.
+
+### 3. Make the first admin
+1. **Authentication → Users → Add user**: enter your email + a password, tick *Auto confirm*.
+2. In the SQL Editor:
+   ```sql
+   update public.profiles set role = 'admin'
+   where id = (select id from auth.users where email = 'you@example.org');
+   ```
+3. More admins: ask them to log in once at `#/admin/login` (magic link), then promote them in
+   **Settings → Team** (or run the same SQL).
+
+### 4. Ingest the catalog
+Slice each design in Bambu Studio for ONE printer model and export it as a sliced file
+(`File → Export → Export plate sliced file`, giving `*.gcode.3mf`). Then:
+
+```bash
+pip install -r tools/requirements.txt
+python tools/ingest_catalog.py ./sliced --out ./catalog_out \
+  --upload --supabase-url https://YOUR.supabase.co --service-key "$SUPABASE_SERVICE_ROLE_KEY"
+```
+
+* Reads print time + filament weight from `Metadata/slice_info.config`, the printer model from
+  `Metadata/project_settings.config` (falls back to the slicer's model id, then to the
+  **filename convention** `A1mini_keychain.gcode.3mf`, `A1_stand.gcode.3mf`, `P1S_spinner.gcode.3mf`),
+  and the plate thumbnail (resized to WebP).
+* Without `--upload` it just writes `catalog.json`, `catalog_seed.sql` (paste into the SQL editor)
+  and `thumbnails/`.
+* Files stay on the bridge machine by default (`file_path = local:<name>`; point the bridge's
+  `CATALOG_DIR` at the same folder). Add `--files-to-storage` to upload them to the private
+  `designs` bucket instead. Each design gets a SHA-256 checksum the bridge verifies.
+* Bad files are skipped with a warning; one broken file never stops the run.
+* Delete the demo designs when you're done: `delete from designs where file_path like 'local:demo/%';`
+
+Admins can also add single files from the dashboard (**Catalog → Add sliced file**); the
+browser reads the same metadata and uploads to Storage.
+
+### 5. Configure the bridge
+On a machine on the same LAN as the printers (Raspberry Pi 4/5, NUC, old laptop):
+
+```bash
+cd bridge
+cp .env.example .env               # SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY, CATALOG_DIR, ntfy topic
+cp printers.example.toml printers.toml   # host, serial, access code per printer, driver = "bambu"
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/python -m quickprint_bridge          # Ctrl+C to stop
+```
+
+Run it permanently with **Docker** (`bridge/Dockerfile`, use `--network host`) or **systemd**
+(`bridge/quickprint-bridge.service`); instructions are at the top of each file.
+The `[printers.<id>]` names must match the `printers.id` rows (`a1`, `a1mini`, `p1s`).
+Access codes can live in `.env` as `PRINTER_P1S_ACCESS_CODE=...` instead of the TOML file.
+Printer IPs, serials and access codes never leave this machine.
+
+### 6. Printer LAN-mode setup (do this for each printer)
+> ⚠️ **Firmware changes authorization behaviour.** In January 2025 Bambu Lab introduced
+> "Authorization Control" that restricts third-party control unless the printer is in
+> **LAN Only mode with Developer Mode** enabled. Updates can change this again. Check the
+> current Bambu wiki before the event and **don't update firmware right before an event**.
+
+1. Insert a **microSD card** (needed for LAN printing; files are uploaded to it).
+2. Give the printer a **static IP / DHCP reservation** on your router.
+3. On the printer screen enable **LAN Only mode**, then **Developer Mode** (if your firmware
+   has it; needed for third-party MQTT/FTP control on current firmware).
+4. Write down the **access code** and **serial number** (printer settings → network/device).
+   The access code can change when you toggle LAN mode: re-check it.
+5. Put host/serial/code into `printers.toml`, set `driver = "bambu"`, restart the bridge, and
+   watch the logs for `MQTT connected`.
+
+Protocol details and what is still unverified on real hardware: [docs/bambu-lan.md](docs/bambu-lan.md).
+Anything marked `TODO: verify on device` in the code has not been tested on a physical printer.
+
+### 7. Deploy the web app to GitHub Pages
+1. Repo **Settings → Pages → Source: GitHub Actions**.
+2. Repo **Settings → Secrets and variables → Actions → Variables**: add `SUPABASE_URL` and
+   `SUPABASE_ANON_KEY` (the public anon key; RLS protects the data). Skip this to stay in demo mode.
+3. Push to `main` (or run the *Deploy to GitHub Pages* workflow manually). The site appears at
+   `https://<user>.github.io/<repo>/`. Hash routing (`#/designs`) means no server rewrites are needed.
+
+For local development: `cd web && npm install && npm run dev`. To point a local build at
+Supabase, edit `web/public/config.js` (don't commit keys you don't want public; the anon key is
+designed to be public).
+
+### 8. Run the whole system in mock mode (no printers)
+Use a real (free) Supabase project from steps 1–3, then:
+
+```bash
+cd bridge && cp .env.example .env    # fill in SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY
+pip install -r requirements.txt
+python -m quickprint_bridge --mock   # all printers simulated, 30x speed (MOCK_SPEED)
+```
+
+Open the site with your Supabase keys, join with `MAKE2026`, request a design, approve it as
+admin and watch it print, finish and ask for the plate to be cleared. The mock P1S has a
+synthetic camera: tap **Calibrate empty plate**, turn on auto-print, and new P1S requests start
+by themselves until a finished part is left on the plate. `--dry-run` evaluates everything but
+never sends a print command.
+
+---
+
+## How it works (short)
+
+* **Makers** get an anonymous Supabase session, enter name + event code (`join_event` RPC), and
+  can only create requests via `request_print`, which enforces the event code, pause switch,
+  time filter, per-Maker limit (default 1), a cooldown and a global queue cap.
+* **Admins** act through RPCs (`approve_request`, `reject_request`, `stop_request`, ...) that are
+  idempotent and write the **audit log**. A unique index allows only one approved/printing job
+  per printer, so a printer can't be double-started.
+* **Stops work while the bridge is offline:** the request is flagged and the bridge executes the
+  stop when it reconnects. Not-yet-started jobs are stopped immediately.
+* **The bridge** re-checks the printer is IDLE/FINISH with no HMS errors right before every
+  start; otherwise the job goes back to `queued` and admins are notified. It never retries a
+  start on its own. After every job the printer is marked *needs plate clear*.
+* **Auto-print (P1S)**: six gate conditions, two camera checks 5 s apart, fail-closed. See
+  `bridge/quickprint_bridge/auto_print.py` and the [runbook](docs/runbook.md).
+* **Print-time filter**: presets or sliders in **Catalog**; hidden designs are greyed out for
+  admins with "hidden by time filter"; per-design *Always show / Always hide* overrides.
+* **Privacy**: contact details are optional and stored only on the profile. **Settings → Purge
+  maker data** anonymises everything after the event.
+
+## Branding
+All colours, fonts, radii and spacing are CSS custom properties in **`web/src/tokens.css`**
+(currently a neutral placeholder theme, each value marked `<-- BRAND`). Replace
+`web/public/icons/logo.svg` and the PNG icons with your logo. Maker-facing wording lives in
+`web/src/logic/status.ts` and `web/src/views/maker.ts` (search for `COPY:`).
+
+## Tests
+```bash
+cd web && npm test                                  # filter + state machine (shared cases)
+python -m pytest bridge/tests tools/tests           # bridge loop, mock printer, auto-print, plate check, ingest
+PGURL=postgres://postgres@localhost/qp_test supabase/tests/run.sh   # schema, RLS, RPCs (scratch DB!)
+```
+CI runs all three (`.github/workflows/ci.yml`). The print-time filter cases in
+`tests-shared/filter_cases.json` are checked against the SQL, Python and TypeScript versions,
+and the request state machine is checked to be identical in all three.
+
+## License
+GPL-3.0, see [LICENSE](LICENSE).

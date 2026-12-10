@@ -1,0 +1,54 @@
+// The data layer interface. Two implementations:
+//   SupabaseApi (api/supabase.ts) - the real thing
+//   DemoApi     (api/demo.ts)     - in-browser simulation with mock printers, used when
+//                                   no Supabase URL is configured (e.g. a fresh GitHub Pages deploy)
+import type {
+  AuditEntry, BridgeStatus, Design, EventSettings, NewDesign, PrintRequest, Printer, PrivateSettings,
+  QueueEstimate, RequestStatus, Session,
+} from "../types";
+
+export type Table = "print_requests" | "printers" | "designs" | "settings" | "bridge_status" | "audit_log";
+
+export interface Api {
+  readonly mode: "demo" | "supabase";
+
+  // session
+  getSession(): Promise<Session | null>;
+  onAuthChange(cb: () => void): void;
+  signOut(): Promise<void>;
+
+  // maker
+  joinEvent(code: string, name: string, contact?: string): Promise<void>;
+  listDesigns(): Promise<Design[]>;               // makers: visible only (RLS); admins: all
+  requestPrint(designId: number): Promise<PrintRequest>;
+  cancelMyRequest(id: number): Promise<void>;
+  myRequests(): Promise<PrintRequest[]>;
+  myQueueEstimate(): Promise<QueueEstimate | null>;
+  getSettings(): Promise<EventSettings>;
+  listPrinters(): Promise<Printer[]>;
+
+  // admin
+  adminSignInPassword(email: string, password: string): Promise<void>;
+  adminMagicLink(email: string): Promise<void>;
+  listRequests(statuses: RequestStatus[], limit?: number): Promise<PrintRequest[]>;
+  getBridgeStatus(): Promise<BridgeStatus | null>;
+  approve(id: number, printerId: string, plateConfirmed: boolean): Promise<void>;
+  reject(id: number, reason: string): Promise<void>;
+  stop(id: number, reason: string): Promise<void>;
+  control(id: number, action: "pause" | "resume"): Promise<void>;
+  markPlateClear(printerId: string): Promise<void>;
+  updatePrinter(id: string, patch: Partial<Printer>): Promise<void>;
+  updateDesign(id: number, patch: Partial<Design>): Promise<void>;
+  createDesign(d: NewDesign): Promise<void>;
+  updateSettings(patch: Partial<EventSettings>): Promise<void>;
+  getPrivateSettings(): Promise<PrivateSettings>;
+  updatePrivateSettings(patch: Partial<PrivateSettings>): Promise<void>;
+  snapshotUrl(path: string | null): Promise<string | null>;
+  listAudit(limit?: number): Promise<AuditEntry[]>;
+  listAdmins(): Promise<{ id: string; display_name: string; email: string }[]>;
+  promoteAdmin(email: string): Promise<void>;
+  purgeMakerData(): Promise<Record<string, number>>;
+
+  // realtime: cb fires (debounced by the caller) when any listed table changes
+  subscribe(tables: Table[], cb: () => void): () => void;
+}

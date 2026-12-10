@@ -1,0 +1,114 @@
+"""
+PrinterClient abstraction shared by the real Bambu LAN client and the MockPrinter.
+
+Everything the bridge loop and auto-print logic need from a printer goes
+through this interface, so the whole system can run (and be tested) without
+hardware.
+"""
+from __future__ import annotations
+
+import abc
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+from .config import PrintOptions
+
+# gcode_state values reported by Bambu printers (community-documented; see
+# docs/bambu-lan.md). TODO: verify on device - firmware can add states.
+RUNNING_STATES = {"RUNNING", "PREPARE", "SLICING"}
+IDLE_STATES = {"IDLE", "FINISH"}
+
+
+@dataclass
+class PrinterState:
+    connected: bool = False
+    gcode_state: Optional[str] = None      # IDLE | PREPARE | RUNNING | PAUSE | FINISH | FAILED | ...
+    progress: int = 0                      # 0..100
+    remaining_seconds: Optional[int] = None
+    nozzle_temp: Optional[float] = None
+    bed_temp: Optional[float] = None
+    hms_errors: list[dict] = field(default_factory=list)
+    print_error: int = 0
+    door_open: Optional[bool] = None       # None = printer doesn't report it
+    current_file: Optional[str] = None
+    updated_at: float = field(default_factory=time.monotonic)
+
+    @property
+    def status(self) -> str:
+        """Map raw printer state to the `printers.status` column values."""
+        if not self.connected:
+            return "offline"
+        gs = (self.gcode_state or "").upper()
+        if gs in RUNNING_STATES:
+            return "printing"
+        if gs == "PAUSE":
+            return "paused"
+        if gs == "FAILED" or self.hms_errors or self.print_error:
+            return "error"
+        if gs == "FINISH":
+            return "finished"
+        if gs == "IDLE":
+            return "idle"
+        return "busy"
+
+    def idle_problem(self) -> Optional[str]:
+        """None if the printer can accept a new job, else a human-readable reason."""
+        if not self.connected:
+            return "printer is offline"
+        gs = (self.gcode_state or "").upper()
+        if gs not in IDLE_STATES:
+            return f"printer state is {gs or 'unknown'} (needs IDLE or FINISH)"
+        if self.hms_errors:
+            return f"printer reports {len(self.hms_errors)} HMS error(s)"
+        if self.print_error:
+            return f"printer reports error code {self.print_error}"
+        return None
+
+
+class PrinterError(RuntimeError):
+    """Any failure talking to a printer. The bridge never retries starts automatically."""
+
+
+class PrinterClient(abc.ABC):
+    """Interface implemented by BambuLanPrinter and MockPrinter."""
+
+    id: str
+    model: str
+    has_camera: bool = False
+
+    @property
+    @abc.abstractmethod
+    def state(self) -> PrinterState: ...
+
+    @abc.abstractmethod
+    async def connect(self) -> None: ...
+
+    @abc.abstractmethod
+    async def close(self) -> None: ...
+
+    @abc.abstractmethod
+    async def upload_file(self, local_path: Path, remote_name: str) -> None:
+        """Copy a sliced .gcode.3mf to the printer's storage card."""
+
+    @abc.abstractmethod
+    async def start_print(self, remote_name: str, plate: int, options: PrintOptions, job_name: str) -> None:
+        """Start printing a file previously uploaded with upload_file()."""
+
+    @abc.abstractmethod
+    async def stop(self) -> None: ...
+
+    @abc.abstractmethod
+    async def pause(self) -> None: ...
+
+    @abc.abstractmethod
+    async def resume(self) -> None: ...
+
+    async def get_snapshot(self) -> Optional[bytes]:
+        """Return a JPEG frame from the printer camera, or None if there is no camera."""
+        return None
+
+    async def request_full_status(self) -> None:
+        """Ask the printer to push a full status report (no-op by default)."""
+        return None

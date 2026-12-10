@@ -1,0 +1,66 @@
+/* =============================================================================
+   BRAND TOKENS: change the look of the whole app here, and only here.
+
+   These are NEUTRAL PLACEHOLDERS because no brand values were provided yet.
+   Replace each value marked  <-- BRAND  with your own:
+     - Primary colour            --color-primary
+     - Secondary / accent        --color-accent
+     - Background / surface / text
+     - Heading + body fonts      --font-heading / --font-body
+                                 (self-host in /public/fonts or add a Google Fonts
+                                  <link> in index.html, keep the fallbacks)
+     - Logo                      replace /public/icons/logo.svg (same name)
+     - Corner radius, spacing, button style
+   Tone of voice lives in the copy in src/views/*.ts (look for "COPY:").
+   Keep text/background pairs at WCAG AA contrast (4.5:1 for body text).
+   ============================================================================= */
+:root {
+  /* colours */
+  --color-primary: #1f5eff;          /* <-- BRAND primary */
+  --color-primary-contrast: #ffffff; /* text on primary */
+  --color-primary-soft: #e7eeff;
+  --color-accent: #ff7a1a;           /* <-- BRAND secondary / accent */
+  --color-accent-contrast: #1a1a1a;
+
+  --color-bg: #f5f6f8;               /* <-- BRAND background */
+  --color-surface: #ffffff;          /* <-- BRAND surface (cards, sheets) */
+  --color-surface-2: #eef0f3;
+  --color-text: #15171a;             /* <-- BRAND text */
+  --color-text-muted: #5b6270;
+  --color-border: #d9dde3;
+
+  /* status colours (used for request + printer states) */
+  --color-ok: #137a3f;      --color-ok-soft: #e3f5ea;
+  --color-warn: #8a5a00;    --color-warn-soft: #fff3d6;
+  --color-danger: #b42318;  --color-danger-soft: #fde8e6;
+  --color-info: #1f5eff;    --color-info-soft: #e7eeff;
+  --color-idle: #5b6270;    --color-idle-soft: #eef0f3;
+
+  /* typography */
+  --font-heading: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; /* <-- BRAND heading font */
+  --font-body: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; /* <-- BRAND body font */
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-md: 1rem;
+  --text-lg: 1.25rem;
+  --text-xl: 1.6rem;
+  --weight-heading: 700;
+
+  /* shape + spacing */
+  --radius-sm: 8px;                  /* <-- BRAND corner radius */
+  --radius-md: 14px;
+  --radius-lg: 22px;
+  --radius-pill: 999px;              /* buttons: set to var(--radius-sm) for square-ish buttons */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --tap: 48px;                       /* minimum tap target (>= 44px) */
+  --shadow-1: 0 1px 2px rgba(16, 24, 40, 0.06), 0 1px 3px rgba(16, 24, 40, 0.1);
+  --shadow-2: 0 8px 24px rgba(16, 24, 40, 0.16);
+  --nav-height: 64px;
+  --max-width: 960px;
+}

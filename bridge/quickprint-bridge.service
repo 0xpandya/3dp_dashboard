@@ -1,0 +1,28 @@
+# systemd unit for the Quick Print bridge (no Docker).
+# Install:
+#   sudo useradd --system --create-home --home-dir /opt/quickprint quickprint
+#   sudo cp -r bridge /opt/quickprint/bridge && cd /opt/quickprint/bridge
+#   sudo -u quickprint python3 -m venv .venv && sudo -u quickprint .venv/bin/pip install -r requirements.txt
+#   sudo cp quickprint-bridge.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now quickprint-bridge
+#   journalctl -u quickprint-bridge -f
+[Unit]
+Description=Quick Print LAN bridge (Supabase <-> Bambu printers)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=quickprint
+WorkingDirectory=/opt/quickprint/bridge
+ExecStart=/opt/quickprint/bridge/.venv/bin/python -m quickprint_bridge --env /opt/quickprint/bridge/.env
+Restart=always
+RestartSec=5
+# hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/quickprint/bridge/data
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
