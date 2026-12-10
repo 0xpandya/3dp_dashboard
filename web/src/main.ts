@@ -74,7 +74,8 @@ async function boot() {
   app.innerHTML = `
     <div id="banners"></div>
     <header class="topbar">
-      <img class="logo" src="${import.meta.env.BASE_URL}icons/logo.svg" alt="">
+      <img class="logo" src="${import.meta.env.BASE_URL}icons/ma-symbol.png" alt="Maker's Asylum">
+      <span class="divider" aria-hidden="true"></span>
       <div class="title" id="title"></div>
       <div class="who" id="who"></div>
     </header>

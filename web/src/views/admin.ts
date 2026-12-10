@@ -152,7 +152,7 @@ export async function mountRequests(ctx: Ctx) {
             <span class="small">${r.maker_name} · ${fmtAgo(r.created_at)}</span><br>
             <span class="small muted">${r.design?.printer_model} · ${fmtDuration(r.design?.print_seconds)} · ${fmtGrams(r.design?.filament_grams)}</span></div>
           <div class="actions">
-            <button class="btn danger big" data-action="reject" data-id="${r.id}">Reject</button>
+            <button class="btn ghost big" data-action="reject" data-id="${r.id}">Reject</button>
             <button class="btn ok big" data-action="approve" data-id="${r.id}">Approve</button>
           </div>
         </article>`)}</div>`
@@ -194,7 +194,7 @@ export async function mountRequests(ctx: Ctx) {
     approve: (el) => approveDialog(ctx, find(el), printers, active),
     reject: async (el) => {
       const r = find(el);
-      const reason = await confirmDialog({ title: `Reject ${r.design?.name}?`, body: `For ${r.maker_name}.`, confirm: "Reject", danger: true, reason: "Not possible right now" });
+      const reason = await confirmDialog({ title: `Reject ${r.design?.name}?`, body: `For ${r.maker_name}.`, confirm: "Reject", reason: "Not possible right now" });
       if (reason !== null) void wrap(() => ctx.api.reject(r.id, reason), "Rejected");
     },
     stop: async (el) => {
