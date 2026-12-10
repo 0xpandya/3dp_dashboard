@@ -1,0 +1,781 @@
+-- =============================================================================
+-- Quick Print: database schema
+-- Run order: schema.sql -> policies.sql -> seed.sql (see README, step 2)
+--
+-- Design notes for maintainers:
+--   * Makers never INSERT/UPDATE tables directly. They call SECURITY DEFINER
+--     functions (join_event, request_print, cancel_my_request) that validate
+--     everything server-side. Admin actions also go through functions so they
+--     are idempotent and always write to the audit log.
+--   * The print bridge uses the service-role key (it bypasses RLS) and runs on
+--     the LAN. Printer IPs, serials and access codes live ONLY in the bridge's
+--     printers.toml, never in this database.
+--   * Request status changes are guarded by a trigger that enforces the state
+--     machine (same table as bridge/quickprint_bridge/state_machine.py and
+--     web/src/logic/status.ts; keep the three in sync).
+-- =============================================================================
+
+create extension if not exists pgcrypto;
+
+-- ---------------------------------------------------------------------------
+-- Types
+-- ---------------------------------------------------------------------------
+do $$ begin
+  create type public.user_role as enum ('admin', 'maker');
+exception when duplicate_object then null; end $$;
+
+do $$ begin
+  create type public.request_status as enum
+    ('pending', 'approved', 'queued', 'printing', 'done', 'rejected', 'stopped', 'failed');
+exception when duplicate_object then null; end $$;
+
+do $$ begin
+  create type public.approved_via as enum ('admin', 'auto');
+exception when duplicate_object then null; end $$;
+
+-- ---------------------------------------------------------------------------
+-- profiles: one row per auth user (Makers are anonymous auth users)
+-- ---------------------------------------------------------------------------
+create table if not exists public.profiles (
+  id            uuid primary key references auth.users (id) on delete cascade,
+  display_name  text not null default 'Maker'
+                check (char_length(display_name) between 1 and 40),
+  role          public.user_role not null default 'maker',
+  -- Optional contact (email or phone) a Maker may leave. Purged after the event.
+  contact       text check (contact is null or char_length(contact) <= 80),
+  joined_at     timestamptz,           -- when they last entered a valid event code
+  created_at    timestamptz not null default now()
+);
+
+-- ---------------------------------------------------------------------------
+-- printers: public-facing printer state. NO ip / serial / access code here.
+-- `id` is a short slug that must match the [printers.<id>] key in the
+-- bridge's printers.toml.
+-- ---------------------------------------------------------------------------
+create table if not exists public.printers (
+  id                    text primary key check (id ~ '^[a-z0-9_-]{1,32}$'),
+  name                  text not null,
+  model                 text not null,          -- 'A1' | 'A1 mini' | 'P1S' | ...
+  sort_order            int  not null default 0,
+  enabled               boolean not null default true,
+  camera_available      boolean not null default false,
+  auto_print_supported  boolean not null default false, -- set true only for printers with a usable camera (P1S)
+  auto_print_enabled    boolean not null default false,
+  -- live state pushed by the bridge
+  status                text not null default 'offline'
+                        check (status in ('offline','idle','printing','paused','finished','error','busy')),
+  gcode_state           text,
+  progress              int check (progress between 0 and 100),
+  remaining_seconds     int,
+  nozzle_temp           real,
+  bed_temp              real,
+  hms_errors            jsonb not null default '[]'::jsonb,
+  current_request_id    bigint,
+  needs_plate_clear     boolean not null default false,
+  last_job_outcome      text check (last_job_outcome in ('done','failed','stopped')),
+  last_seen             timestamptz,
+  -- camera / auto-print
+  snapshot_path         text,          -- storage path in bucket 'snapshots'
+  snapshot_at           timestamptz,
+  snapshot_requested_at timestamptz,   -- admin taps "refresh snapshot"
+  calibrate_requested_at timestamptz,  -- admin taps "Calibrate empty plate"
+  reference_path        text,          -- storage path of the empty-plate reference
+  reference_at          timestamptz,
+  plate_roi             jsonb,         -- {"x":0.1,"y":0.2,"w":0.8,"h":0.6} normalised 0..1
+  last_plate_check      jsonb,         -- {verdict, confidence, method, reasons[], snapshot_path, at, auto_started}
+  updated_at            timestamptz not null default now()
+);
+
+-- ---------------------------------------------------------------------------
+-- designs: the pre-sliced catalog
+-- ---------------------------------------------------------------------------
+create table if not exists public.designs (
+  id              bigint generated always as identity primary key,
+  slug            text unique not null check (slug ~ '^[a-z0-9_-]{1,80}$'),
+  name            text not null check (char_length(name) between 1 and 80),
+  description     text check (description is null or char_length(description) <= 280),
+  -- 'local:<path relative to the bridge catalog dir>' or 'storage:<path in designs bucket>'
+  file_path       text not null,
+  file_sha256     text,
+  thumbnail_url   text,
+  print_seconds   int  check (print_seconds is null or print_seconds >= 0),
+  filament_grams  real check (filament_grams is null or filament_grams >= 0),
+  printer_model   text not null,
+  plate           int  not null default 1 check (plate between 1 and 64),
+  enabled         boolean not null default true,
+  -- manual override of the print-time filter: null = follow filter, true = always show, false = always hide
+  force_visible   boolean,
+  sort_order      int not null default 0,
+  created_at      timestamptz not null default now(),
+  updated_at      timestamptz not null default now()
+);
+
+-- ---------------------------------------------------------------------------
+-- settings: singleton, readable by every signed-in user (no secrets here!)
+-- settings_private: singleton, admins only (event code, notification topic)
+-- ---------------------------------------------------------------------------
+create table if not exists public.settings (
+  id                       int primary key default 1 check (id = 1),
+  event_name               text not null default 'Quick Print',
+  min_print_seconds        int check (min_print_seconds is null or min_print_seconds >= 0),
+  max_print_seconds        int check (max_print_seconds is null or max_print_seconds > 0),
+  per_maker_limit          int not null default 1 check (per_maker_limit between 1 and 10),
+  request_cooldown_seconds int not null default 30 check (request_cooldown_seconds between 0 and 3600),
+  max_pending_total        int not null default 50 check (max_pending_total between 1 and 1000),
+  paused                   boolean not null default false,
+  paused_message           text default 'Requests are paused for a moment. Please check back soon!',
+  -- global kill switch: when false, no printer auto-prints regardless of per-printer setting
+  auto_print_global        boolean not null default false,
+  updated_at               timestamptz not null default now(),
+  updated_by               uuid,
+  constraint min_le_max check (min_print_seconds is null or max_print_seconds is null
+                               or min_print_seconds <= max_print_seconds)
+);
+
+create table if not exists public.settings_private (
+  id                  int primary key default 1 check (id = 1),
+  event_code          text not null default 'MAKE2026' check (char_length(event_code) between 3 and 32),
+  event_code_changed_at timestamptz not null default now(),
+  ntfy_topic          text,              -- e.g. 'makersasylum-quickprint-8f3k2'; null disables ntfy
+  ntfy_server         text not null default 'https://ntfy.sh',
+  updated_at          timestamptz not null default now()
+);
+
+-- ---------------------------------------------------------------------------
+-- print_requests
+-- ---------------------------------------------------------------------------
+create table if not exists public.print_requests (
+  id                 bigint generated always as identity primary key,
+  maker_id           uuid not null references public.profiles (id) on delete cascade,
+  maker_name         text not null,       -- snapshot of display_name at request time
+  design_id          bigint not null references public.designs (id),
+  printer_id         text references public.printers (id),
+  status             public.request_status not null default 'pending',
+  created_at         timestamptz not null default now(),
+  updated_at         timestamptz not null default now(),
+  approved_at        timestamptz,
+  approved_by        uuid references public.profiles (id) on delete set null,
+  approved_via       public.approved_via,
+  plate_confirmed    boolean not null default false,
+  started_at         timestamptz,
+  finished_at        timestamptz,
+  progress           int not null default 0 check (progress between 0 and 100),
+  remaining_seconds  int,
+  reason             text check (reason is null or char_length(reason) <= 200),
+  -- admin control flags executed by the bridge (works even if the bridge is offline:
+  -- it is picked up when the bridge comes back)
+  control_requested  text check (control_requested in ('stop','pause','resume')),
+  control_requested_by uuid,
+  attempts           int not null default 0
+);
+
+create index if not exists print_requests_status_idx on public.print_requests (status, created_at);
+create index if not exists print_requests_maker_idx  on public.print_requests (maker_id, created_at desc);
+
+-- A printer can only have ONE job that is approved (about to start) or printing.
+-- This is the database-level guard against double-starting a printer.
+create unique index if not exists one_active_job_per_printer
+  on public.print_requests (printer_id)
+  where status in ('approved', 'printing');
+
+-- ---------------------------------------------------------------------------
+-- audit_log: every approve / reject / stop / auto-print decision / setting change
+-- ---------------------------------------------------------------------------
+create table if not exists public.audit_log (
+  id          bigint generated always as identity primary key,
+  at          timestamptz not null default now(),
+  actor_id    uuid,                 -- null for bridge / system
+  actor_label text not null,        -- display name, 'bridge', 'auto-print', 'system'
+  action      text not null,        -- e.g. 'request.approve', 'settings.update', 'autoprint.decision'
+  target      text,                 -- e.g. 'request:42', 'printer:p1s'
+  details     jsonb not null default '{}'::jsonb
+);
+create index if not exists audit_log_at_idx on public.audit_log (at desc);
+
+-- ---------------------------------------------------------------------------
+-- bridge_status: heartbeat singleton written by the bridge every ~10 s
+-- ---------------------------------------------------------------------------
+create table if not exists public.bridge_status (
+  id         int primary key default 1 check (id = 1),
+  last_seen  timestamptz,
+  version    text,
+  mode       text,          -- 'mock' | 'live' | 'mixed'
+  dry_run    boolean not null default false,
+  message    text
+);
+
+-- failed event-code attempts (brute-force protection for join_event)
+create table if not exists public.join_attempts (
+  id       bigint generated always as identity primary key,
+  user_id  uuid not null,
+  at       timestamptz not null default now()
+);
+create index if not exists join_attempts_user_idx on public.join_attempts (user_id, at desc);
+
+-- =============================================================================
+-- Helper functions
+-- =============================================================================
+
+-- Is the current user an admin?  SECURITY DEFINER so it can be used inside RLS
+-- policies on profiles without recursion.
+create or replace function public.is_admin()
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (select 1 from public.profiles where id = auth.uid() and role = 'admin');
+$$;
+
+create or replace function public.actor_label()
+returns text
+language sql stable security definer set search_path = public
+as $$
+  select coalesce((select display_name from public.profiles where id = auth.uid()), 'system');
+$$;
+
+create or replace function public.write_audit(p_action text, p_target text, p_details jsonb default '{}'::jsonb)
+returns void
+language sql security definer set search_path = public
+as $$
+  insert into public.audit_log (actor_id, actor_label, action, target, details)
+  values (auth.uid(), public.actor_label(), p_action, p_target, coalesce(p_details, '{}'::jsonb));
+$$;
+
+-- The print-time filter. Mirrors web/src/logic/filter.ts and
+-- bridge/quickprint_bridge/filters.py (keep in sync; all three are unit tested).
+--   force_visible = false -> hidden
+--   force_visible = true  -> visible (ignores time filter)
+--   otherwise             -> visible if print_seconds within [min, max]
+--   unknown print time    -> hidden while any time filter is active
+create or replace function public.design_passes_time_filter(
+  p_print_seconds int, p_force_visible boolean, p_min int, p_max int)
+returns boolean
+language sql immutable
+as $$
+  select case
+    when p_force_visible is false then false
+    when p_force_visible is true  then true
+    when p_min is null and p_max is null then true
+    when p_print_seconds is null then false
+    else (p_min is null or p_print_seconds >= p_min)
+     and (p_max is null or p_print_seconds <= p_max)
+  end;
+$$;
+
+create or replace function public.design_is_visible(d public.designs)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select d.enabled and public.design_passes_time_filter(
+    d.print_seconds, d.force_visible, s.min_print_seconds, s.max_print_seconds)
+  from public.settings s where s.id = 1;
+$$;
+
+-- =============================================================================
+-- Triggers
+-- =============================================================================
+
+-- New auth user -> profile row (Makers are anonymous users; admins sign up by email)
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql security definer set search_path = public
+as $$
+begin
+  insert into public.profiles (id, display_name)
+  values (new.id, coalesce(nullif(left(split_part(coalesce(new.email, ''), '@', 1), 40), ''), 'Maker'))
+  on conflict (id) do nothing;
+  return new;
+end $$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute function public.handle_new_user();
+
+create or replace function public.touch_updated_at()
+returns trigger language plpgsql as $$
+begin new.updated_at := now(); return new; end $$;
+
+drop trigger if exists designs_touch on public.designs;
+create trigger designs_touch before update on public.designs
+  for each row execute function public.touch_updated_at();
+drop trigger if exists printers_touch on public.printers;
+create trigger printers_touch before update on public.printers
+  for each row execute function public.touch_updated_at();
+drop trigger if exists requests_touch on public.print_requests;
+create trigger requests_touch before update on public.print_requests
+  for each row execute function public.touch_updated_at();
+
+-- Request state machine. Allowed transitions (anything else raises):
+--   pending  -> approved | rejected | stopped
+--   approved -> printing | queued | failed | stopped
+--   queued   -> approved | rejected | stopped
+--   printing -> done | failed | stopped
+--   done / rejected / stopped / failed are terminal
+create or replace function public.request_transition_allowed(p_from public.request_status, p_to public.request_status)
+returns boolean language sql immutable as $$
+  select p_from = p_to or (p_from, p_to) in (
+    ('pending','approved'), ('pending','rejected'), ('pending','stopped'),
+    ('approved','printing'), ('approved','queued'), ('approved','failed'), ('approved','stopped'),
+    ('queued','approved'), ('queued','rejected'), ('queued','stopped'),
+    ('printing','done'), ('printing','failed'), ('printing','stopped')
+  );
+$$;
+
+create or replace function public.enforce_request_transition()
+returns trigger language plpgsql as $$
+begin
+  if not public.request_transition_allowed(old.status, new.status) then
+    raise exception 'Invalid request status change % -> %', old.status, new.status
+      using errcode = 'check_violation';
+  end if;
+  if new.status in ('done','rejected','stopped','failed') and old.status <> new.status then
+    new.finished_at := coalesce(new.finished_at, now());
+    new.control_requested := null;
+  end if;
+  if new.status = 'printing' and old.status <> 'printing' then
+    new.started_at := coalesce(new.started_at, now());
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists requests_state_machine on public.print_requests;
+create trigger requests_state_machine before update of status on public.print_requests
+  for each row execute function public.enforce_request_transition();
+
+-- Audit admin edits of settings / designs / printer config made through the UI.
+-- Bridge writes use the service role (auth.uid() is null) and are not audited here,
+-- so the 10-second status pushes don't flood the log.
+create or replace function public.audit_row_change()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare
+  diff jsonb := '{}'::jsonb;
+  k text;
+  ignore text[] := array['updated_at','status','gcode_state','progress','remaining_seconds',
+                         'nozzle_temp','bed_temp','hms_errors','last_seen','snapshot_path',
+                         'snapshot_at','last_plate_check','current_request_id'];
+begin
+  if auth.uid() is null then return new; end if;
+  for k in select jsonb_object_keys(to_jsonb(new)) loop
+    if not (k = any(ignore)) and (to_jsonb(new) -> k) is distinct from (to_jsonb(old) -> k) then
+      diff := diff || jsonb_build_object(k, jsonb_build_object(
+        'from', case when k = 'event_code' then '"***"'::jsonb else to_jsonb(old) -> k end,
+        'to',   case when k = 'event_code' then '"***"'::jsonb else to_jsonb(new) -> k end));
+    end if;
+  end loop;
+  if diff <> '{}'::jsonb then
+    perform public.write_audit(tg_table_name || '.update',
+      tg_table_name || ':' || coalesce(to_jsonb(new) ->> 'id', '?'), diff);
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists settings_audit on public.settings;
+create trigger settings_audit after update on public.settings
+  for each row execute function public.audit_row_change();
+drop trigger if exists settings_private_audit on public.settings_private;
+create trigger settings_private_audit after update on public.settings_private
+  for each row execute function public.audit_row_change();
+drop trigger if exists designs_audit on public.designs;
+create trigger designs_audit after update on public.designs
+  for each row execute function public.audit_row_change();
+drop trigger if exists printers_audit on public.printers;
+create trigger printers_audit after update on public.printers
+  for each row execute function public.audit_row_change();
+
+-- Track when the event code changes, so Makers who joined with an old code must re-enter it.
+create or replace function public.settings_private_code_changed()
+returns trigger language plpgsql as $$
+begin
+  if new.event_code is distinct from old.event_code then
+    new.event_code_changed_at := now();
+  end if;
+  new.updated_at := now();
+  return new;
+end $$;
+drop trigger if exists settings_private_code on public.settings_private;
+create trigger settings_private_code before update on public.settings_private
+  for each row execute function public.settings_private_code_changed();
+
+create or replace function public.settings_stamp()
+returns trigger language plpgsql as $$
+begin new.updated_at := now(); new.updated_by := auth.uid(); return new; end $$;
+drop trigger if exists settings_stamp on public.settings;
+create trigger settings_stamp before update on public.settings
+  for each row execute function public.settings_stamp();
+
+-- =============================================================================
+-- Maker-facing RPCs
+-- =============================================================================
+
+-- Enter the shared event code. Creates/updates the caller's profile.
+create or replace function public.join_event(p_code text, p_display_name text, p_contact text default null)
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  name text := btrim(coalesce(p_display_name, ''));
+  contact text := nullif(btrim(coalesce(p_contact, '')), '');
+  recent_fails int;
+begin
+  if uid is null then raise exception 'Not signed in' using errcode = '28000'; end if;
+  if char_length(name) < 1 or char_length(name) > 40 then
+    raise exception 'Please enter a name (1-40 characters)' using errcode = '22023';
+  end if;
+  if contact is not null and char_length(contact) > 80 then
+    raise exception 'Contact is too long' using errcode = '22023';
+  end if;
+
+  select count(*) into recent_fails from public.join_attempts
+   where user_id = uid and at > now() - interval '10 minutes';
+  if recent_fails >= 8 then
+    raise exception 'Too many wrong codes. Please ask a team member.' using errcode = '54000';
+  end if;
+
+  if not exists (select 1 from public.settings_private
+                  where id = 1 and upper(event_code) = upper(btrim(coalesce(p_code, '')))) then
+    insert into public.join_attempts (user_id) values (uid);
+    raise exception 'That event code is not right' using errcode = '28P01';
+  end if;
+
+  insert into public.profiles (id, display_name, contact, joined_at)
+  values (uid, name, contact, now())
+  on conflict (id) do update
+    set display_name = excluded.display_name,
+        contact      = excluded.contact,
+        joined_at    = now();
+
+  return jsonb_build_object('ok', true, 'display_name', name);
+end $$;
+
+-- Request a print. All validation and rate limiting lives here.
+create or replace function public.request_print(p_design_id bigint)
+returns public.print_requests
+language plpgsql security definer set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  prof public.profiles;
+  s public.settings;
+  sp public.settings_private;
+  d public.designs;
+  active_count int;
+  pending_total int;
+  last_at timestamptz;
+  r public.print_requests;
+begin
+  if uid is null then raise exception 'Not signed in' using errcode = '28000'; end if;
+
+  -- serialise requests from the same maker so the limit can't be raced
+  perform pg_advisory_xact_lock(hashtext(uid::text));
+
+  select * into prof from public.profiles where id = uid;
+  select * into s  from public.settings where id = 1;
+  select * into sp from public.settings_private where id = 1;
+
+  if prof.id is null or prof.joined_at is null or prof.joined_at < sp.event_code_changed_at then
+    raise exception 'Please enter the event code again' using errcode = '28000';
+  end if;
+  if s.paused then
+    raise exception '%', coalesce(s.paused_message, 'Requests are paused') using errcode = '55000';
+  end if;
+
+  select * into d from public.designs where id = p_design_id;
+  if d.id is null or not public.design_is_visible(d) then
+    raise exception 'That design is not available right now' using errcode = '22023';
+  end if;
+
+  select count(*) into active_count from public.print_requests
+   where maker_id = uid and status in ('pending','approved','queued','printing');
+  if active_count >= s.per_maker_limit then
+    raise exception 'You already have % active request(s). Wait until it is done.', active_count
+      using errcode = '54000';
+  end if;
+
+  select max(created_at) into last_at from public.print_requests where maker_id = uid;
+  if last_at is not null and last_at > now() - make_interval(secs => s.request_cooldown_seconds) then
+    raise exception 'Please wait a few seconds before requesting again' using errcode = '54000';
+  end if;
+
+  select count(*) into pending_total from public.print_requests where status = 'pending';
+  if pending_total >= s.max_pending_total then
+    raise exception 'The queue is full right now. Please try again later.' using errcode = '54000';
+  end if;
+
+  insert into public.print_requests (maker_id, maker_name, design_id)
+  values (uid, prof.display_name, d.id)
+  returning * into r;
+  return r;
+end $$;
+
+-- Makers may cancel their own request while it is still pending.
+create or replace function public.cancel_my_request(p_request_id bigint)
+returns public.print_requests
+language plpgsql security definer set search_path = public
+as $$
+declare r public.print_requests;
+begin
+  update public.print_requests
+     set status = 'stopped', reason = 'Cancelled by maker'
+   where id = p_request_id and maker_id = auth.uid() and status = 'pending'
+  returning * into r;
+  if r.id is null then
+    raise exception 'Only pending requests can be cancelled' using errcode = '22023';
+  end if;
+  return r;
+end $$;
+
+-- Queue position + estimated wait for the caller's newest active request.
+-- Estimate = remaining time of the job currently on a compatible printer
+--          + print time of every request ahead of ours for the same printer model,
+--          divided by the number of enabled printers of that model.
+create or replace function public.my_queue_estimate()
+returns jsonb
+language plpgsql stable security definer set search_path = public
+as $$
+declare
+  r public.print_requests;
+  d public.designs;
+  ahead int;
+  ahead_seconds bigint;
+  running_seconds bigint;
+  printer_count int;
+begin
+  select * into r from public.print_requests
+   where maker_id = auth.uid() and status in ('pending','approved','queued')
+   order by created_at desc limit 1;
+  if r.id is null then return null; end if;
+  select * into d from public.designs where id = r.design_id;
+
+  select count(*), coalesce(sum(coalesce(dd.print_seconds, 1800)), 0)
+    into ahead, ahead_seconds
+    from public.print_requests pr join public.designs dd on dd.id = pr.design_id
+   where pr.status in ('pending','approved','queued')
+     and dd.printer_model = d.printer_model
+     and pr.created_at < r.created_at;
+
+  select coalesce(sum(coalesce(p.remaining_seconds, 0)), 0), greatest(count(*), 1)
+    into running_seconds, printer_count
+    from public.printers p
+   where p.enabled and p.model = d.printer_model;
+
+  return jsonb_build_object(
+    'request_id', r.id,
+    'position', ahead + 1,
+    'estimated_wait_seconds', ((ahead_seconds + running_seconds) / printer_count)::int
+  );
+end $$;
+
+-- =============================================================================
+-- Admin RPCs (each checks is_admin() and writes the audit log)
+-- =============================================================================
+
+-- Approve ("Allow print"). Idempotent: approving an already-approved request on
+-- the same printer is a no-op that returns the row.
+create or replace function public.approve_request(
+  p_request_id bigint, p_printer_id text, p_plate_confirmed boolean default false)
+returns public.print_requests
+language plpgsql security definer set search_path = public
+as $$
+declare
+  r public.print_requests;
+  d public.designs;
+  p public.printers;
+  busy int;
+begin
+  if not public.is_admin() then raise exception 'Admins only' using errcode = '42501'; end if;
+
+  select * into r from public.print_requests where id = p_request_id for update;
+  if r.id is null then raise exception 'Request not found' using errcode = 'P0002'; end if;
+  if r.status = 'approved' and r.printer_id = p_printer_id then return r; end if;   -- idempotent
+  if r.status not in ('pending','queued') then
+    raise exception 'Request is already %', r.status using errcode = '22023';
+  end if;
+
+  select * into d from public.designs where id = r.design_id;
+  select * into p from public.printers where id = p_printer_id for update;
+  if p.id is null or not p.enabled then raise exception 'Printer not available' using errcode = '22023'; end if;
+  if p.model <> d.printer_model then
+    raise exception 'This design is sliced for %, not %', d.printer_model, p.model using errcode = '22023';
+  end if;
+
+  select count(*) into busy from public.print_requests
+   where printer_id = p.id and status in ('approved','printing');
+  if busy > 0 or p.status in ('printing','paused','busy') then
+    raise exception '% is busy' , p.name using errcode = '55000';
+  end if;
+  if p.needs_plate_clear and not coalesce(p_plate_confirmed, false) then
+    raise exception 'Confirm the build plate on % is clear first', p.name using errcode = '55000';
+  end if;
+
+  if p_plate_confirmed then
+    update public.printers set needs_plate_clear = false, last_job_outcome = null where id = p.id;
+  end if;
+
+  update public.print_requests
+     set status = 'approved', printer_id = p.id, approved_at = now(), approved_by = auth.uid(),
+         approved_via = 'admin', plate_confirmed = coalesce(p_plate_confirmed, false),
+         reason = null, control_requested = null
+   where id = r.id
+  returning * into r;
+
+  perform public.write_audit('request.approve', 'request:' || r.id,
+    jsonb_build_object('printer', p.id, 'design', d.slug, 'maker', r.maker_name,
+                       'plate_confirmed', coalesce(p_plate_confirmed, false)));
+  return r;
+end $$;
+
+create or replace function public.reject_request(p_request_id bigint, p_reason text default null)
+returns public.print_requests
+language plpgsql security definer set search_path = public
+as $$
+declare r public.print_requests;
+begin
+  if not public.is_admin() then raise exception 'Admins only' using errcode = '42501'; end if;
+  select * into r from public.print_requests where id = p_request_id for update;
+  if r.id is null then raise exception 'Request not found' using errcode = 'P0002'; end if;
+  if r.status = 'rejected' then return r; end if;
+  if r.status not in ('pending','queued') then
+    raise exception 'Cannot reject a % request; use Stop instead', r.status using errcode = '22023';
+  end if;
+  update public.print_requests
+     set status = 'rejected', reason = left(coalesce(nullif(btrim(p_reason), ''), 'Not possible right now'), 200)
+   where id = r.id returning * into r;
+  perform public.write_audit('request.reject', 'request:' || r.id,
+    jsonb_build_object('reason', r.reason, 'maker', r.maker_name));
+  return r;
+end $$;
+
+-- Stop. For a job that has not reached the printer yet, it is stopped right away.
+-- For a printing job, a stop flag is set and the bridge sends the stop command
+-- (immediately, or as soon as it comes back online).
+create or replace function public.stop_request(p_request_id bigint, p_reason text default null)
+returns public.print_requests
+language plpgsql security definer set search_path = public
+as $$
+declare r public.print_requests; why text;
+begin
+  if not public.is_admin() then raise exception 'Admins only' using errcode = '42501'; end if;
+  why := left(coalesce(nullif(btrim(p_reason), ''), 'Stopped by the team'), 200);
+  select * into r from public.print_requests where id = p_request_id for update;
+  if r.id is null then raise exception 'Request not found' using errcode = 'P0002'; end if;
+  if r.status in ('done','rejected','stopped','failed') then return r; end if;
+
+  if r.status = 'printing' then
+    update public.print_requests
+       set control_requested = 'stop', control_requested_by = auth.uid(), reason = why
+     where id = r.id returning * into r;
+  else
+    -- pending / approved / queued: the bridge either hasn't seen it, or will see the
+    -- status change before starting (it re-reads the row right before upload).
+    update public.print_requests set status = 'stopped', reason = why
+     where id = r.id returning * into r;
+  end if;
+  perform public.write_audit('request.stop', 'request:' || r.id,
+    jsonb_build_object('reason', why, 'was', r.status, 'printer', r.printer_id));
+  return r;
+end $$;
+
+create or replace function public.control_request(p_request_id bigint, p_action text)
+returns public.print_requests
+language plpgsql security definer set search_path = public
+as $$
+declare r public.print_requests;
+begin
+  if not public.is_admin() then raise exception 'Admins only' using errcode = '42501'; end if;
+  if p_action not in ('pause','resume') then raise exception 'Unknown action' using errcode = '22023'; end if;
+  update public.print_requests set control_requested = p_action, control_requested_by = auth.uid()
+   where id = p_request_id and status = 'printing' and coalesce(control_requested, '') <> 'stop'
+  returning * into r;
+  if r.id is null then raise exception 'Request is not printing' using errcode = '22023'; end if;
+  perform public.write_audit('request.' || p_action, 'request:' || r.id, jsonb_build_object('printer', r.printer_id));
+  return r;
+end $$;
+
+-- A human confirms the build plate is clear and empty after collecting a print.
+create or replace function public.mark_plate_clear(p_printer_id text)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+begin
+  if not public.is_admin() then raise exception 'Admins only' using errcode = '42501'; end if;
+  -- a human has looked at the printer, so a failed/stopped previous job no longer blocks auto-print
+  update public.printers set needs_plate_clear = false, last_job_outcome = null where id = p_printer_id;
+  perform public.write_audit('printer.plate_clear', 'printer:' || p_printer_id, '{}'::jsonb);
+end $$;
+
+-- Promote an existing user (who has signed in once with that email) to admin.
+create or replace function public.promote_to_admin(p_email text)
+returns void
+language plpgsql security definer set search_path = public, auth
+as $$
+declare target uuid;
+begin
+  if not public.is_admin() then raise exception 'Admins only' using errcode = '42501'; end if;
+  select id into target from auth.users where lower(email) = lower(btrim(p_email));
+  if target is null then
+    raise exception 'No user with that email. Ask them to log in once first.' using errcode = 'P0002';
+  end if;
+  update public.profiles set role = 'admin' where id = target;
+  perform public.write_audit('admin.promote', 'user:' || target, jsonb_build_object('email', lower(p_email)));
+end $$;
+
+-- Admin view of pending/active requests with maker contact (admins only).
+create or replace function public.admin_list_admins()
+returns table (id uuid, display_name text, email text)
+language sql stable security definer set search_path = public, auth
+as $$
+  select p.id, p.display_name, u.email::text
+    from public.profiles p join auth.users u on u.id = p.id
+   where p.role = 'admin' and public.is_admin();
+$$;
+
+-- Purge Maker personal data after the event. Keeps anonymised request history
+-- for stats. Also deletes the anonymous auth users (best effort).
+create or replace function public.purge_maker_data()
+returns jsonb
+language plpgsql security definer set search_path = public, auth
+as $$
+declare n_req int; n_prof int; n_users int := 0;
+begin
+  if not public.is_admin() then raise exception 'Admins only' using errcode = '42501'; end if;
+  -- cancel anything still open so nothing prints for a purged maker
+  update public.print_requests set status = 'stopped', reason = 'Event closed'
+   where status in ('pending','queued');
+  update public.print_requests set maker_name = 'Maker'
+   where maker_id in (select id from public.profiles where role = 'maker');
+  get diagnostics n_req = row_count;
+  update public.profiles set display_name = 'Maker', contact = null where role = 'maker';
+  get diagnostics n_prof = row_count;
+  delete from public.join_attempts;
+  begin
+    -- requests reference profiles with ON DELETE CASCADE, so only delete users with
+    -- no remaining active jobs
+    delete from auth.users u
+     where coalesce(u.is_anonymous, false)
+       and not exists (select 1 from public.print_requests pr
+                        where pr.maker_id = u.id and pr.status in ('approved','printing'));
+    get diagnostics n_users = row_count;
+  exception when others then
+    n_users := -1;   -- not permitted on this instance: anonymised rows stay
+  end;
+  perform public.write_audit('event.purge', 'makers',
+    jsonb_build_object('requests_anonymised', n_req, 'profiles_purged', n_prof, 'anon_users_deleted', n_users));
+  return jsonb_build_object('requests_anonymised', n_req, 'profiles_purged', n_prof, 'anon_users_deleted', n_users);
+end $$;
+
+-- =============================================================================
+-- Realtime: publish the tables the UI subscribes to (RLS still applies)
+-- =============================================================================
+do $$
+declare t text;
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    foreach t in array array['print_requests','printers','designs','settings','bridge_status','audit_log'] loop
+      begin
+        execute format('alter publication supabase_realtime add table public.%I', t);
+      exception when duplicate_object then null;
+      end;
+    end loop;
+  end if;
+end $$;

@@ -1,0 +1,8 @@
+# Quick Print bridge runtime dependencies (Python 3.11+)
+httpx>=0.27,<1
+websockets>=12
+paho-mqtt>=2.0,<3
+numpy>=1.26
+Pillow>=10.0
+# Optional, only for the vision plate check (Method B):
+# anthropic>=1.0

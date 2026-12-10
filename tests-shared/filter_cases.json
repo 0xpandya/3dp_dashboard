@@ -1,0 +1,17 @@
+{
+  "_comment": "Shared test cases for the print-time filter. Used by bridge/tests/test_filters.py, web/src/logic/filter.test.ts and mirrored in supabase/tests. [print_seconds, force_visible, min, max, expected_visible]",
+  "cases": [
+    [1200, null, null, null, true],
+    [null, null, null, null, true],
+    [null, null, null, 1800, false],
+    [1800, null, null, 1800, true],
+    [1801, null, null, 1800, false],
+    [600, null, 900, 3600, false],
+    [900, null, 900, 3600, true],
+    [7200, true, null, 1800, true],
+    [600, false, null, null, false],
+    [600, false, null, 3600, false],
+    [5000, null, 1000, null, true],
+    [999, null, 1000, null, false]
+  ]
+}

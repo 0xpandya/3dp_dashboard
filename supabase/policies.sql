@@ -1,0 +1,144 @@
+-- =============================================================================
+-- Quick Print: Row Level Security policies + storage buckets
+-- Run after schema.sql.
+--
+-- Summary
+--   Makers (anonymous auth users): read visible designs, printers (public state
+--     only), public settings, and their OWN requests. Create/cancel requests
+--     only through RPCs (request_print / cancel_my_request).
+--   Admins: read everything, update designs/settings/printer config, act on
+--     requests through RPCs (approve/reject/stop) which write the audit log.
+--   Bridge: uses the service-role key, which bypasses RLS.
+--   Printer credentials are never stored in Supabase.
+-- =============================================================================
+
+alter table public.profiles        enable row level security;
+alter table public.printers        enable row level security;
+alter table public.designs         enable row level security;
+alter table public.settings        enable row level security;
+alter table public.settings_private enable row level security;
+alter table public.print_requests  enable row level security;
+alter table public.audit_log       enable row level security;
+alter table public.bridge_status   enable row level security;
+alter table public.join_attempts   enable row level security;
+
+-- Start from a clean slate so this file can be re-run.
+do $$
+declare pol record;
+begin
+  for pol in select policyname, tablename from pg_policies where schemaname = 'public' loop
+    execute format('drop policy if exists %I on public.%I', pol.policyname, pol.tablename);
+  end loop;
+end $$;
+
+-- profiles ---------------------------------------------------------------
+create policy "read own profile or admin reads all" on public.profiles
+  for select to authenticated using (id = auth.uid() or public.is_admin());
+create policy "admins update profiles" on public.profiles
+  for update to authenticated using (public.is_admin()) with check (public.is_admin());
+-- (Makers change their own name only via join_event.)
+
+-- printers ---------------------------------------------------------------
+create policy "signed-in users read printers" on public.printers
+  for select to authenticated using (true);
+create policy "admins update printers" on public.printers
+  for update to authenticated using (public.is_admin()) with check (public.is_admin());
+create policy "admins insert printers" on public.printers
+  for insert to authenticated with check (public.is_admin());
+create policy "admins delete printers" on public.printers
+  for delete to authenticated using (public.is_admin());
+
+-- Camera snapshots themselves are protected by the storage policies below (admins only).
+
+-- designs ----------------------------------------------------------------
+create policy "makers read visible designs, admins read all" on public.designs
+  for select to authenticated using (public.is_admin() or public.design_is_visible(designs));
+create policy "admins insert designs" on public.designs
+  for insert to authenticated with check (public.is_admin());
+create policy "admins update designs" on public.designs
+  for update to authenticated using (public.is_admin()) with check (public.is_admin());
+create policy "admins delete designs" on public.designs
+  for delete to authenticated using (public.is_admin());
+-- Unauthenticated visitors can't read the catalog: they must enter the event code first.
+
+-- settings (public, no secrets) -------------------------------------------
+create policy "signed-in users read settings" on public.settings
+  for select to authenticated using (true);
+create policy "admins update settings" on public.settings
+  for update to authenticated using (public.is_admin()) with check (public.is_admin());
+
+-- settings_private (event code, notification topic) -----------------------
+create policy "admins read private settings" on public.settings_private
+  for select to authenticated using (public.is_admin());
+create policy "admins update private settings" on public.settings_private
+  for update to authenticated using (public.is_admin()) with check (public.is_admin());
+
+-- print_requests -----------------------------------------------------------
+create policy "makers read own requests, admins read all" on public.print_requests
+  for select to authenticated using (maker_id = auth.uid() or public.is_admin());
+-- No insert/update/delete policies: all changes go through the RPCs in schema.sql.
+
+-- audit_log ------------------------------------------------------------------
+create policy "admins read audit log" on public.audit_log
+  for select to authenticated using (public.is_admin());
+
+-- bridge_status ----------------------------------------------------------------
+create policy "signed-in users read bridge status" on public.bridge_status
+  for select to authenticated using (true);
+
+-- join_attempts: no policies (only SECURITY DEFINER functions touch it)
+
+-- Function execute rights -----------------------------------------------------
+revoke execute on all functions in schema public from public, anon;
+grant execute on function
+  public.is_admin(),
+  public.join_event(text, text, text),
+  public.request_print(bigint),
+  public.cancel_my_request(bigint),
+  public.my_queue_estimate(),
+  public.approve_request(bigint, text, boolean),
+  public.reject_request(bigint, text),
+  public.stop_request(bigint, text),
+  public.control_request(bigint, text),
+  public.mark_plate_clear(text),
+  public.promote_to_admin(text),
+  public.admin_list_admins(),
+  public.purge_maker_data(),
+  public.design_is_visible(public.designs),
+  public.design_passes_time_filter(int, boolean, int, int)
+to authenticated;
+
+-- =============================================================================
+-- Storage buckets
+--   thumbnails : public read (catalog images), admins write
+--   designs    : private; admins upload sliced files, bridge downloads (service role)
+--   snapshots  : private; bridge uploads camera snapshots, admins read
+-- =============================================================================
+do $$
+begin
+  if exists (select 1 from information_schema.tables
+              where table_schema = 'storage' and table_name = 'buckets') then
+    insert into storage.buckets (id, name, public) values
+      ('thumbnails', 'thumbnails', true),
+      ('designs',    'designs',    false),
+      ('snapshots',  'snapshots',  false)
+    on conflict (id) do nothing;
+
+    drop policy if exists "qp thumbnails admin write"  on storage.objects;
+    drop policy if exists "qp thumbnails admin update" on storage.objects;
+    drop policy if exists "qp designs admin write"     on storage.objects;
+    drop policy if exists "qp designs admin read"      on storage.objects;
+    drop policy if exists "qp snapshots admin read"    on storage.objects;
+
+    create policy "qp thumbnails admin write" on storage.objects
+      for insert to authenticated with check (bucket_id = 'thumbnails' and public.is_admin());
+    create policy "qp thumbnails admin update" on storage.objects
+      for update to authenticated using (bucket_id = 'thumbnails' and public.is_admin());
+    create policy "qp designs admin write" on storage.objects
+      for insert to authenticated with check (bucket_id = 'designs' and public.is_admin());
+    create policy "qp designs admin read" on storage.objects
+      for select to authenticated using (bucket_id = 'designs' and public.is_admin());
+    create policy "qp snapshots admin read" on storage.objects
+      for select to authenticated using (bucket_id = 'snapshots' and public.is_admin());
+  end if;
+end $$;

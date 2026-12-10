@@ -1,0 +1,14 @@
+# secrets
+.env
+bridge/printers.toml
+web/public/config.local.js
+# python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+bridge/data/
+catalog_out/
+# node
+node_modules/
+web/dist/

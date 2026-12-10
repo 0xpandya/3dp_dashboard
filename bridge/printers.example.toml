@@ -1,0 +1,72 @@
+# Quick Print bridge: printer configuration.
+# Copy to printers.toml and fill in. This file holds LAN secrets: it stays on the
+# bridge machine (it's in .gitignore). The [printers.<id>] key must match the
+# `id` column in the Supabase `printers` table (seed.sql creates a1, a1mini, p1s).
+#
+# driver = "mock"  -> simulated printer (demo / testing, no hardware)
+# driver = "bambu" -> real printer in LAN mode (needs host, serial, access_code)
+#
+# Access codes can stay out of this file: set PRINTER_<ID>_ACCESS_CODE in .env,
+# e.g. PRINTER_P1S_ACCESS_CODE=12345678.
+# Find serial + access code on the printer: Settings -> Network / LAN only mode
+# (A1/A1 mini: Settings -> WLAN; P1S: Settings -> Network). TODO: verify on device.
+
+[printers.a1]
+model = "A1"
+driver = "mock"
+# driver = "bambu"
+host = "192.168.1.51"            # give each printer a static IP / DHCP reservation
+serial = "03900A000000000"
+access_code = ""                 # or PRINTER_A1_ACCESS_CODE in .env
+camera = "none"                  # A1 camera stream exists on some firmware: "jpeg6000" (TODO: verify on device)
+
+[printers.a1.print_options]
+bed_leveling = true
+flow_cali = false
+timelapse = false
+use_ams = false                  # set true + ams_mapping if you use the AMS lite
+ams_mapping = [0]
+
+[printers.a1mini]
+model = "A1 mini"
+driver = "mock"
+host = "192.168.1.52"
+serial = "0300AA000000000"
+access_code = ""
+camera = "none"
+
+[printers.a1mini.print_options]
+bed_leveling = true
+flow_cali = false
+timelapse = false
+use_ams = false
+
+[printers.p1s]
+model = "P1S"
+driver = "mock"
+host = "192.168.1.53"
+serial = "01P00A000000000"
+access_code = ""
+# P1 series stream JPEG frames over TLS on port 6000 (per OpenBambuAPI).
+# If your firmware offers RTSPS (LAN Mode Liveview), use "rtsps" (needs ffmpeg). TODO: verify on device.
+camera = "jpeg6000"
+mock_fail_rate = 0.0             # mock only: e.g. 0.2 to rehearse failed prints
+
+[printers.p1s.print_options]
+bed_leveling = true
+flow_cali = false
+vibration_cali = false
+timelapse = false
+use_ams = false
+ams_mapping = [0]
+
+[printers.p1s.auto_print]
+method = "reference"             # "reference" (no ML) | "vision" | "reference+vision"
+confidence_threshold = 0.90
+max_bed_temp_c = 35.0
+confirm_delay_s = 5.0
+require_door_closed = false      # P1S door reporting is unverified: TODO verify on device
+min_brightness = 40.0
+diff_threshold = 0.004           # changed-area fraction of the ROI that counts as "something is there"
+ssim_threshold = 0.85            # structural similarity floor (worst block)
+# roi = { x = 0.1, y = 0.35, w = 0.8, h = 0.6 }   # default if none drawn in the dashboard
