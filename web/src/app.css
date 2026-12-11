@@ -253,3 +253,4 @@ input[type=range] { width: 100%; min-height: var(--tap); accent-color: var(--col
 .htable tbody tr { cursor: pointer; }
 .htable tbody tr:hover, .htable tbody tr:focus-visible { background: var(--color-surface-2); }
 .mono { font-family: var(--font-mono); white-space: nowrap; }
+pre.sql { white-space: pre-wrap; word-break: break-all; font-family: var(--font-mono); font-size: var(--text-xs); background: var(--color-surface-2); color: var(--color-text); padding: var(--space-2); border-radius: var(--radius-sm); user-select: all; margin: var(--space-2) 0; }
