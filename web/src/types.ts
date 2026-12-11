@@ -107,6 +107,36 @@ export interface PrivateSettings {
   event_code: string;
   ntfy_topic: string | null;
   ntfy_server: string;
+  /** public IPs / CIDR ranges of the venue Wi-Fi: Makers there join without the code */
+  trusted_networks: string[];
+  trusted_network_label: string;
+}
+
+export interface NetworkStatus { trusted: boolean; label: string | null }
+
+/** One row of the admin print history (supabase view public.print_history). */
+export interface HistoryRow {
+  id: number;
+  status: RequestStatus;
+  maker_id: string;
+  maker_name: string;
+  maker_contact: string | null;
+  design_id: number;
+  design_name: string | null;
+  design_printer_model: string | null;
+  estimated_seconds: number | null;
+  filament_grams: number | null;
+  printer_id: string | null;
+  printer_name: string | null;
+  approved_via: "admin" | "auto" | null;
+  approved_by_name: string | null;
+  reason: string | null;
+  created_at: string;
+  approved_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  print_seconds: number | null;
+  wait_seconds: number | null;
 }
 
 export interface BridgeStatus {

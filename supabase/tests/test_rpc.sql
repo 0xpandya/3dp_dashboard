@@ -110,6 +110,31 @@ reset role;
 select pg_temp.assert((select count(*) from public.profiles where contact is not null) = 0, 'contacts purged');
 select pg_temp.assert((select count(*) from public.print_requests where maker_name <> 'Maker') = 0, 'names anonymised');
 
+
+-- venue Wi-Fi: no event code needed from a trusted public IP
+reset role;
+insert into auth.users (id, is_anonymous) values ('00000000-0000-0000-0000-0000000000b3', true);
+update public.settings_private set trusted_networks = array['203.0.113.0/24', 'not-an-ip'];
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b3', false);
+select set_config('request.headers', '{"x-forwarded-for": "198.51.100.9, 10.0.0.1"}', false);
+select pg_temp.assert(not (public.network_status()->>'trusted')::boolean, 'other network is not trusted');
+select pg_temp.expect_error($$select public.join_event('', 'Wifi')$$, 'not right');
+select set_config('request.headers', '{"x-forwarded-for": "203.0.113.42, 10.0.0.1"}', false);
+select pg_temp.assert((public.network_status()->>'trusted')::boolean, 'venue network trusted (xff)');
+select public.join_event('', 'Wifi');
+select pg_temp.expect_error($$select public.admin_current_ip()$$, 'Admins only');
+select set_config('request.headers', '{"cf-connecting-ip": "203.0.113.7"}', false);
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000a', false);
+select pg_temp.assert(public.admin_current_ip() = '203.0.113.7', 'admin sees own ip');
+-- print history: admin sees everything with names and durations; makers only their own
+select pg_temp.assert((select count(*) from public.print_history) = (select count(*) from public.print_requests), 'admin sees all history');
+select pg_temp.assert((select count(*) from public.print_history where design_name is null) = 0, 'history has design names');
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b3', false);
+select pg_temp.assert((select count(*) from public.print_history) = 0, 'maker sees only own history');
+select set_config('request.headers', '', false);
+reset role;
+
 -- shared print-time filter cases (same file as the Python and TypeScript tests)
 \set cases `cat ../tests-shared/filter_cases.json`
 select pg_temp.assert(

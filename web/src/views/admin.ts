@@ -1,4 +1,4 @@
-// Admin screens: Requests / Printers / Catalog / Settings.
+// Admin screens: Requests / Printers / Catalog / Settings (History lives in views/history.ts).
 // Everything updates in realtime (Supabase Realtime, or the demo simulation).
 import type { Ctx } from "../main";
 import type { BridgeStatus, Design, EventSettings, PrintRequest, Printer, Roi } from "../types";
@@ -9,6 +9,7 @@ import { fmtAgo, fmtDuration, fmtGrams, fmtTemp, fmtTime } from "../logic/format
 import { designVisibility, TIME_PRESETS } from "../logic/filter";
 import { ADMIN_STATUS_TONE, bridgeOnline, printerLabel, printerTone } from "../logic/status";
 import { prettyName, readThreeMf, slugify } from "../lib/threemf";
+import { ipInNetworks, normaliseNetwork } from "../logic/net";
 
 // ------------------------------------------------------------------ shared bits
 function bridgeBanner(b: BridgeStatus | null) {
@@ -526,6 +527,22 @@ export async function mountSettings(ctx: Ctx) {
         <button class="btn primary">Save settings</button></div>
     </form>
 
+    <section class="card stack" style="margin-top:var(--space-4)" id="wifi">
+      <h2>Venue Wi-Fi</h2>
+      <p class="small muted">Makers on these networks join without the event code. Browsers can't see the Wi-Fi name, so the
+        network is recognised by its <b>public IP address</b>: every phone on the venue Wi-Fi shares the router's public IP.
+        Open this page on the venue Wi-Fi and tap <b>Add the network I'm on</b>. Anyone on that Wi-Fi (or a hotspot
+        sharing the same internet line) can join, so change it if the venue's IP changes.</p>
+      <div class="chips" id="nets"></div>
+      <div class="row">
+        <button type="button" class="btn primary sm" data-action="net-here">Add the network I'm on</button>
+        <span class="small muted" id="myip"></span>
+      </div>
+      <form class="row" id="net-add"><label class="field grow">Or type an IP or range
+        <input type="text" name="net" placeholder="e.g. 203.0.113.7 or 203.0.113.0/24" autocomplete="off"></label><button class="btn sm">Add</button></form>
+      <label class="field">Name shown to Makers <input type="text" id="net-label" value="${priv.trusted_network_label}" maxlength="40"></label>
+    </section>
+
     <section class="card stack" style="margin-top:var(--space-4)">
       <h2>Team</h2>
       <div>${admins.map((a) => html`<div class="list-row"><span class="grow">${a.display_name}<br><span class="small muted">${a.email}</span></span></div>`)}</div>
@@ -573,7 +590,46 @@ export async function mountSettings(ctx: Ctx) {
     const email = new FormData(e.target as HTMLFormElement).get("email") as string;
     await wrap(() => ctx.api.promoteAdmin(email), `${email} is now an admin`);
   });
+  // ---- venue Wi-Fi
+  let nets = [...(priv.trusted_networks ?? [])];
+  const $nets = ctx.main.querySelector<HTMLElement>("#nets")!;
+  const paintNets = () => {
+    $nets.innerHTML = nets.length
+      ? nets.map((n) => html`<span class="chip">${n}<button type="button" data-action="net-del" data-net="${n}" aria-label="Remove ${n}">✕</button></span>`.value).join("")
+      : html`<span class="small muted">No networks yet: everyone needs the event code.</span>`.value;
+  };
+  const saveNets = (next: string[], msg: string) => wrap(async () => {
+    const label = ctx.main.querySelector<HTMLInputElement>("#net-label")!.value.trim() || "venue Wi-Fi";
+    await ctx.api.updatePrivateSettings({ trusted_networks: next, trusted_network_label: label });
+    nets = next; priv.trusted_networks = next; priv.trusted_network_label = label; paintNets();
+  }, msg);
+  paintNets();
+  void ctx.api.adminCurrentIp().then((ip) => {
+    ctx.main.querySelector<HTMLElement>("#myip")!.textContent = ip ? `You're on ${ip}${ipInNetworks(ip, nets) ? " (already added)" : ""}` : "Couldn't detect your IP";
+  }).catch(() => {});
+  ctx.main.querySelector<HTMLFormElement>("#net-add")!.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const input = (e.target as HTMLFormElement).elements.namedItem("net") as HTMLInputElement;
+    const n = normaliseNetwork(input.value);
+    if (!n) return toast("That's not an IP address or range", "error");
+    if (nets.includes(n)) return toast("Already added");
+    await saveNets([...nets, n], `Added ${n}`);
+    input.value = "";
+  });
+  ctx.main.querySelector<HTMLInputElement>("#net-label")!.addEventListener("change", () => void saveNets(nets, "Saved"));
+
   const off = onAction(ctx.main, {
+    "net-here": async () => {
+      let ip: string | null = null;
+      try { ip = await ctx.api.adminCurrentIp(); } catch (ex) { return toast(errorMessage(ex), "error"); }
+      if (!ip) return toast("Couldn't detect your network", "error");
+      if (nets.includes(ip)) return toast("This network is already added");
+      await saveNets([...nets, ip], `Added ${ip}`);
+    },
+    "net-del": async (el) => {
+      const n = el.dataset.net!;
+      await saveNets(nets.filter((x) => x !== n), `Removed ${n}`);
+    },
     "test-ntfy": async () => {
       const f = new FormData(form);
       const topic = String(f.get("ntfy_topic")).trim();

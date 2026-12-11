@@ -23,7 +23,8 @@ export function mountJoin(ctx: Ctx) {
       <label class="field">Email or phone <span class="hint">(optional, only to tell you it's ready)</span>
         <input type="text" name="contact" autocomplete="email" maxlength="80" inputmode="email">
       </label>
-      <label class="field">Event code <span class="hint">(ask at the counter)</span>
+      <p class="wifi-ok" id="wifi" hidden></p>
+      <label class="field" id="code-field">Event code <span class="hint">(ask at the counter)</span>
         <input type="text" name="code" class="code" autocomplete="off" autocapitalize="characters" maxlength="32" required
                ${raw(demo ? 'value="MAKE2026"' : "")}>
       </label>
@@ -33,6 +34,18 @@ export function mountJoin(ctx: Ctx) {
     </form>`.value;
   const form = ctx.main.querySelector<HTMLFormElement>("#join")!;
   const err = ctx.main.querySelector<HTMLElement>("#err")!;
+  // On the venue Wi-Fi (admin Settings) the code is not needed: hide the field.
+  let trusted = false;
+  void ctx.api.networkStatus().then((n) => {
+    trusted = n.trusted;
+    if (!trusted) return;
+    const wifi = ctx.main.querySelector<HTMLElement>("#wifi");
+    const field = ctx.main.querySelector<HTMLElement>("#code-field");
+    if (!wifi || !field) return;
+    wifi.textContent = `📶 You're on the ${n.label || "venue Wi-Fi"}, so no event code is needed.`;
+    wifi.hidden = false;
+    field.hidden = true;
+  }).catch(() => {});
   const last = localStorage.getItem("qp_name");
   if (last) (form.elements.namedItem("name") as HTMLInputElement).value = last;
   form.addEventListener("submit", async (e) => {
@@ -41,7 +54,7 @@ export function mountJoin(ctx: Ctx) {
     const name = String(f.get("name") || "").trim();
     const code = String(f.get("code") || "").trim();
     if (!name) { err.textContent = "Please tell us your name."; err.hidden = false; return; }
-    if (!code) { err.textContent = "Please enter the event code."; err.hidden = false; return; }
+    if (!code && !trusted) { err.textContent = "Please enter the event code."; err.hidden = false; return; }
     const btn = form.querySelector("button")!;
     btn.disabled = true;
     try {

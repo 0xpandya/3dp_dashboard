@@ -3,7 +3,7 @@
 //   DemoApi     (api/demo.ts)     - in-browser simulation with mock printers, used when
 //                                   no Supabase URL is configured (e.g. a fresh GitHub Pages deploy)
 import type {
-  AuditEntry, BridgeStatus, Design, EventSettings, NewDesign, PrintRequest, Printer, PrivateSettings,
+  AuditEntry, BridgeStatus, Design, EventSettings, HistoryRow, NetworkStatus, NewDesign, PrintRequest, Printer, PrivateSettings,
   QueueEstimate, RequestStatus, Session,
 } from "../types";
 
@@ -18,6 +18,8 @@ export interface Api {
   signOut(): Promise<void>;
 
   // maker
+  /** Is this browser on the venue Wi-Fi (no event code needed)? Works before sign-in. */
+  networkStatus(): Promise<NetworkStatus>;
   joinEvent(code: string, name: string, contact?: string): Promise<void>;
   listDesigns(): Promise<Design[]>;               // makers: visible only (RLS); admins: all
   requestPrint(designId: number): Promise<PrintRequest>;
@@ -48,6 +50,10 @@ export interface Api {
   listAdmins(): Promise<{ id: string; display_name: string; email: string }[]>;
   promoteAdmin(email: string): Promise<void>;
   purgeMakerData(): Promise<Record<string, number>>;
+  /** Print history for the dashboard, newest first. since = ISO time or null for all. */
+  listHistory(since: string | null, limit?: number): Promise<HistoryRow[]>;
+  /** The public IP the server sees for this admin (to add the venue Wi-Fi). */
+  adminCurrentIp(): Promise<string | null>;
 
   // realtime: cb fires (debounced by the caller) when any listed table changes
   subscribe(tables: Table[], cb: () => void): () => void;

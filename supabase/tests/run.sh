@@ -13,3 +13,6 @@ psql "$PGURL" -v ON_ERROR_STOP=1 -q -f policies.sql
 psql "$PGURL" -v ON_ERROR_STOP=1 -q -f seed.sql
 psql "$PGURL" -v ON_ERROR_STOP=1 -q -f tests/test_rpc.sql
 echo "SQL tests passed"
+# setup.sql must match its sources
+tmp=$(mktemp); cp setup.sql "$tmp"; bash build_setup.sh >/dev/null
+if ! diff -q "$tmp" setup.sql >/dev/null; then echo "supabase/setup.sql is stale: run supabase/build_setup.sh"; exit 1; fi
