@@ -88,6 +88,18 @@ create policy "signed-in users read bridge status" on public.bridge_status
 
 -- join_attempts: no policies (only SECURITY DEFINER functions touch it)
 
+-- Table privileges ---------------------------------------------------------------
+-- Newer Supabase projects don't grant table access to the API roles automatically.
+-- Signed-in users (Makers are anonymous *authenticated* users, admins use email) get
+-- table rights and RLS above decides which rows; the anon role (not signed in) gets none.
+grant usage on schema public to anon, authenticated, service_role;
+revoke all on all tables in schema public from anon;
+grant select, insert, update, delete on all tables in schema public to authenticated;
+grant all on all tables in schema public to service_role;
+grant usage, select on all sequences in schema public to authenticated, service_role;
+-- join_attempts is only touched by SECURITY DEFINER functions
+revoke all on public.join_attempts from authenticated;
+
 -- Function execute rights -----------------------------------------------------
 revoke execute on all functions in schema public from public, anon;
 grant execute on function
