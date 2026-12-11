@@ -58,9 +58,12 @@ Change the event code later in the admin Settings page.
 1. **Authentication → Users → Add user**: enter your email + a password, tick *Auto confirm*.
 2. In the SQL Editor:
    ```sql
-   update public.profiles set role = 'admin'
-   where id = (select id from auth.users where email = 'you@example.org');
+   -- works even if the user was created before setup.sql ran (no profile row yet)
+   insert into public.profiles (id, display_name, role)
+   select id, split_part(email, '@', 1), 'admin' from auth.users where email = 'you@example.org'
+   on conflict (id) do update set role = 'admin';
    ```
+   The login page shows this SQL with your email if you sign in before doing it.
 3. More admins: ask them to log in once at `#/admin/login` (magic link), then promote them in
    **Settings → Team** (or run the same SQL).
 

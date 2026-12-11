@@ -305,6 +305,12 @@ create trigger on_auth_user_created
   after insert on auth.users
   for each row execute function public.handle_new_user();
 
+-- users created before this script ran (e.g. the first admin) get their profile now
+insert into public.profiles (id, display_name)
+select u.id, coalesce(nullif(left(split_part(coalesce(u.email, ''), '@', 1), 40), ''), 'Maker')
+from auth.users u
+on conflict (id) do nothing;
+
 create or replace function public.touch_updated_at()
 returns trigger language plpgsql as $$
 begin new.updated_at := now(); return new; end $$;

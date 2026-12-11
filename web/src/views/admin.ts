@@ -36,7 +36,7 @@ export function mountAdminLogin(ctx: Ctx) {
     <form class="card join stack" id="login">
       <h1>Team login</h1>
       ${demo ? html`<p class="small muted">Demo: any email and password work.</p>` : ""}
-      ${ctx.session && !demo ? html`<p class="error">You're signed in, but this account isn't an admin yet. See README → "Make the first admin".</p>` : ""}
+      ${ctx.session && !demo && ctx.session.email ? html`<p class="error">${loginHelp(`NOT_ADMIN:${ctx.session.email}`)}</p>` : ""}
       <label class="field">Email <input type="email" name="email" autocomplete="username" required ${raw(demo ? 'value="team@demo.local"' : "")}></label>
       <label class="field">Password <span class="hint">(leave empty to get a magic link by email)</span>
         <input type="password" name="password" autocomplete="current-password" ${raw(demo ? 'value="demo"' : "")}></label>
@@ -53,8 +53,10 @@ export function mountAdminLogin(ctx: Ctx) {
     try {
       if (password || demo) {
         await ctx.api.adminSignInPassword(email, password);
+        // check the profile directly so a database problem isn't reported as "not an admin"
+        const s = await ctx.api.getSession();
         await ctx.refreshSession();
-        if (ctx.session?.role !== "admin") throw new Error("This account is not an admin yet.");
+        if (s?.role !== "admin") throw new Error(`NOT_ADMIN:${email}`);
         ctx.go("#/admin");
       } else {
         await ctx.api.adminMagicLink(email);
@@ -62,10 +64,39 @@ export function mountAdminLogin(ctx: Ctx) {
         toast("Check your email for the login link.");
       }
     } catch (ex) {
-      err.textContent = errorMessage(ex);
+      err.innerHTML = loginHelp(errorMessage(ex)).value;
       err.hidden = false;
     }
   });
+}
+
+/** Turns Supabase auth/database errors into the setup step that fixes them. */
+export function loginHelp(msg: string) {
+  const promoteSql = (email: string) => `insert into public.profiles (id, display_name, role)
+select id, split_part(email, '@', 1), 'admin' from auth.users where email = '${email.replace(/'/g, "''")}'
+on conflict (id) do update set role = 'admin';`;
+  if (msg.startsWith("NOT_ADMIN:")) {
+    return html`Signed in, but this account isn't an admin yet. In Supabase → SQL Editor, run:
+      <pre class="sql">${promoteSql(msg.slice(10))}</pre>then sign in again.`;
+  }
+  if (/invalid login credentials/i.test(msg)) {
+    return html`Wrong email or password, or the user doesn't exist. Add it in Supabase → Authentication → Users →
+      Add user (tick "Auto confirm user"), or leave the password empty to get a magic link.`;
+  }
+  if (/email not confirmed/i.test(msg)) {
+    return html`This email isn't confirmed yet. Open the confirmation email, or confirm the user in Supabase →
+      Authentication → Users.`;
+  }
+  if (/does not exist|schema cache|relation|permission denied|42P01|PGRST/i.test(msg)) {
+    return html`The database isn't set up yet (${msg}). Run supabase/setup.sql in Supabase → SQL Editor.`;
+  }
+  if (/failed to fetch|network/i.test(msg)) {
+    return html`Can't reach Supabase (${msg}). Check the connection and the URL in config.js.`;
+  }
+  if (/signups? not allowed|otp/i.test(msg)) {
+    return html`${msg}. Turn on Email sign-ins in Supabase → Authentication → Sign In / Providers.`;
+  }
+  return html`${msg}`;
 }
 
 // ------------------------------------------------------------------ approve dialog
