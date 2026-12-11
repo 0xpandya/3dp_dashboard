@@ -105,8 +105,16 @@ grant execute on function
   public.admin_list_admins(),
   public.purge_maker_data(),
   public.design_is_visible(public.designs),
-  public.design_passes_time_filter(int, boolean, int, int)
+  public.design_passes_time_filter(int, boolean, int, int),
+  public.admin_current_ip()
 to authenticated;
+
+-- The join page asks "am I on the venue Wi-Fi?" before the Maker has signed in.
+grant execute on function public.network_status() to anon, authenticated;
+
+-- Admin print history (a security_invoker view: table RLS still decides the rows)
+revoke all on public.print_history from anon;
+grant select on public.print_history to authenticated;
 
 -- =============================================================================
 -- Storage buckets

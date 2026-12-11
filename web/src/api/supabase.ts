@@ -3,7 +3,7 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Api, Table } from "./api";
 import type {
-  AuditEntry, BridgeStatus, Design, EventSettings, NewDesign, PrintRequest, Printer, PrivateSettings,
+  AuditEntry, BridgeStatus, Design, EventSettings, HistoryRow, NetworkStatus, NewDesign, PrintRequest, Printer, PrivateSettings,
   QueueEstimate, RequestStatus, Session,
 } from "../types";
 
@@ -49,6 +49,12 @@ export class SupabaseApi implements Api {
   }
 
   // ---------------------------------------------------------------- maker
+  async networkStatus(): Promise<NetworkStatus> {
+    const r = await this.sb.rpc("network_status");
+    if (r.error) return { trusted: false, label: null };   // older database: fall back to the code
+    return r.data as NetworkStatus;
+  }
+
   async joinEvent(code: string, name: string, contact?: string) {
     const { data } = await this.sb.auth.getSession();
     if (!data.session) {
@@ -150,7 +156,7 @@ export class SupabaseApi implements Api {
     check(await this.sb.from("settings").update(patch).eq("id", 1));
   }
   async getPrivateSettings(): Promise<PrivateSettings> {
-    return check(await this.sb.from("settings_private").select("event_code, ntfy_topic, ntfy_server").eq("id", 1).single()) as PrivateSettings;
+    return check(await this.sb.from("settings_private").select("event_code, ntfy_topic, ntfy_server, trusted_networks, trusted_network_label").eq("id", 1).single()) as PrivateSettings;
   }
   async updatePrivateSettings(patch: Partial<PrivateSettings>) {
     check(await this.sb.from("settings_private").update(patch).eq("id", 1));
@@ -170,6 +176,14 @@ export class SupabaseApi implements Api {
   }
   async promoteAdmin(email: string) {
     check(await this.sb.rpc("promote_to_admin", { p_email: email }));
+  }
+  async listHistory(since: string | null, limit = 2000): Promise<HistoryRow[]> {
+    let q = this.sb.from("print_history").select("*").order("created_at", { ascending: false }).limit(limit);
+    if (since) q = q.gte("created_at", since);
+    return check(await q) as HistoryRow[];
+  }
+  async adminCurrentIp() {
+    return check(await this.sb.rpc("admin_current_ip")) as string | null;
   }
   async purgeMakerData() {
     return check(await this.sb.rpc("purge_maker_data")) as Record<string, number>;

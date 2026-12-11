@@ -5,12 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Quick Print</title>
   <meta name="description" content="Pick a design and print something of your own at the lab.">
-  <meta name="theme-color" content="#f3f3ee">
+  <meta name="theme-color" content="#ffffff">
+  <!-- Light/dark before first paint: saved choice, else the device setting (see src/lib/theme.ts) -->
+  <script>
+    (function () {
+      var p = localStorage.getItem("qp_theme");
+      var dark = p === "dark" || (p !== "light" && window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.dataset.theme = dark ? "dark" : "light";
+      if (dark) document.querySelector('meta[name="theme-color"]').setAttribute("content", "#191617");
+    })();
+  </script>
   <link rel="icon" href="icons/favicon-64.png" type="image/png">
-  <!-- Brand fonts (Make Break Create kit): Unbounded, Inter, JetBrains Mono. Fallbacks in tokens.css. -->
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;700&family=Unbounded:wght@600;800&display=swap">
+  <!-- Brand fonts: the Maker's Asylum tool kit uses system Helvetica/Arial + system monospace, so nothing to load. -->
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <link rel="manifest" href="manifest.webmanifest">
   <!-- Runtime config (Supabase URL + anon key). Written by the deploy workflow; empty = demo mode. -->

@@ -9,6 +9,8 @@ import { html, raw } from "./lib/dom";
 import { icons } from "./lib/ui";
 import { mountJoin, mountCatalog, mountMyPrint } from "./views/maker";
 import { mountAdminLogin, mountRequests, mountPrinters, mountAdminCatalog, mountSettings } from "./views/admin";
+import { mountHistory } from "./views/history";
+import { applyTheme, mountThemeToggle, watchDevice } from "./lib/theme";
 
 declare global {
   interface Window { QUICKPRINT_CONFIG?: { supabaseUrl?: string; supabaseAnonKey?: string; eventName?: string } }
@@ -33,6 +35,7 @@ const ROUTES: Record<string, Route> = {
   "/admin/login": { mount: mountAdminLogin, area: "public", title: "Team login" },
   "/admin": { mount: mountRequests, area: "admin", title: "Requests" },
   "/admin/printers": { mount: mountPrinters, area: "admin", title: "Printers" },
+  "/admin/history": { mount: mountHistory, area: "admin", title: "History" },
   "/admin/catalog": { mount: mountAdminCatalog, area: "admin", title: "Catalog" },
   "/admin/settings": { mount: mountSettings, area: "admin", title: "Settings" },
 };
@@ -44,6 +47,7 @@ const MAKER_NAV = [
 const ADMIN_NAV = [
   { route: "/admin", label: "Requests", icon: icons.inbox },
   { route: "/admin/printers", label: "Printers", icon: icons.printer },
+  { route: "/admin/history", label: "History", icon: icons.chart },
   { route: "/admin/catalog", label: "Catalog", icon: icons.box },
   { route: "/admin/settings", label: "Settings", icon: icons.cog },
 ];
@@ -55,7 +59,9 @@ async function createApi(): Promise<Api> {
     supabaseUrl: rc.supabaseUrl || (import.meta.env.VITE_SUPABASE_URL as string | undefined),
     supabaseAnonKey: rc.supabaseAnonKey || (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined),
   };
-  if (cfg.supabaseUrl && cfg.supabaseAnonKey) {
+  // ?demo in the URL forces the in-browser demo, even when Supabase is configured
+  const forceDemo = new URLSearchParams(location.search).has("demo");
+  if (cfg.supabaseUrl && cfg.supabaseAnonKey && !forceDemo) {
     // loaded on demand so demo mode doesn't download supabase-js
     const { SupabaseApi } = await import("./api/supabase");
     return new SupabaseApi(cfg.supabaseUrl, cfg.supabaseAnonKey);
@@ -78,10 +84,14 @@ async function boot() {
       <span class="divider" aria-hidden="true"></span>
       <div class="title" id="title"></div>
       <div class="who" id="who"></div>
+      <button type="button" class="theme-toggle" id="theme"></button>
     </header>
     <main id="main" tabindex="-1"></main>
     <nav class="bottomnav" id="nav" aria-label="Main"></nav>`;
   const main = document.getElementById("main")!;
+  applyTheme();
+  watchDevice();
+  mountThemeToggle(document.getElementById("theme") as HTMLButtonElement);
 
   const renderBanners = () => {
     const b: string[] = [];

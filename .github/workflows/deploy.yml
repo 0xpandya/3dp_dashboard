@@ -1,9 +1,10 @@
 # Build the web app and deploy it to GitHub Pages.
 # One-time setup: Settings -> Pages -> Source: "GitHub Actions".
-# Optional: Settings -> Secrets and variables -> Actions -> Variables:
+# Supabase connection: web/public/config.js (committed; URL + publishable key are public).
+# Optional override: Settings -> Secrets and variables -> Actions -> Variables:
 #   SUPABASE_URL       https://<project>.supabase.co
-#   SUPABASE_ANON_KEY  the PUBLIC anon key (never the service-role key)
-# Without them the site runs in demo mode.
+#   SUPABASE_ANON_KEY  the PUBLIC anon / publishable key (never the service-role key)
+# With neither, the site runs in demo mode.
 name: Deploy to GitHub Pages
 
 on:
@@ -56,9 +57,11 @@ jobs:
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY }}
         run: |
-          cat > dist/config.js <<JS
+          if [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_ANON_KEY" ]; then
+            cat > dist/config.js <<JS
           window.QUICKPRINT_CONFIG = { supabaseUrl: "${SUPABASE_URL}", supabaseAnonKey: "${SUPABASE_ANON_KEY}" };
           JS
+          fi
           cp dist/index.html dist/404.html
       - uses: actions/upload-pages-artifact@v3
         with:

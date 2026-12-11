@@ -140,6 +140,13 @@ create table if not exists public.settings_private (
   ntfy_server         text not null default 'https://ntfy.sh',
   updated_at          timestamptz not null default now()
 );
+-- Venue Wi-Fi: Makers whose request comes from one of these public IPs / CIDR
+-- ranges join without the event code. Browsers can't read the Wi-Fi name (SSID),
+-- so "on the venue Wi-Fi" means "the venue router's public IP", which is what
+-- every device on that Wi-Fi shares. Empty = everyone needs the code.
+alter table public.settings_private
+  add column if not exists trusted_networks text[] not null default '{}',
+  add column if not exists trusted_network_label text not null default 'venue Wi-Fi';
 
 -- ---------------------------------------------------------------------------
 -- print_requests
@@ -403,6 +410,70 @@ drop trigger if exists settings_stamp on public.settings;
 create trigger settings_stamp before update on public.settings
   for each row execute function public.settings_stamp();
 
+
+-- ---------------------------------------------------------------------------
+-- Venue Wi-Fi detection (server-side, can't be faked from the browser)
+-- PostgREST exposes the HTTP request headers; Supabase's edge sets the caller's
+-- address in cf-connecting-ip / x-forwarded-for. TODO: verify on device which
+-- header the project receives (Settings > Venue Wi-Fi shows the detected IP).
+-- ---------------------------------------------------------------------------
+create or replace function public.request_ip()
+returns inet
+language plpgsql stable
+as $$
+declare h json; v text;
+begin
+  begin
+    h := nullif(current_setting('request.headers', true), '')::json;
+  exception when others then return null;
+  end;
+  if h is null then return null; end if;
+  v := coalesce(h->>'cf-connecting-ip', h->>'x-real-ip',
+                btrim(split_part(coalesce(h->>'x-forwarded-for', ''), ',', 1)));
+  if v is null or v = '' then return null; end if;
+  return v::inet;
+exception when others then
+  return null;
+end $$;
+
+create or replace function public.request_is_trusted()
+returns boolean
+language plpgsql stable security definer set search_path = public
+as $$
+declare ip inet := public.request_ip(); nets text[]; n text;
+begin
+  if ip is null then return false; end if;
+  select trusted_networks into nets from public.settings_private where id = 1;
+  foreach n in array coalesce(nets, '{}') loop
+    begin
+      if ip <<= n::inet then return true; end if;
+    exception when others then null;   -- ignore a malformed entry
+    end;
+  end loop;
+  return false;
+end $$;
+
+-- What the join page asks: "do I need a code?" Never reveals the list itself.
+create or replace function public.network_status()
+returns jsonb
+language sql stable security definer set search_path = public
+as $$
+  select jsonb_build_object(
+    'trusted', public.request_is_trusted(),
+    'label', (select trusted_network_label from public.settings_private where id = 1));
+$$;
+
+-- Admin helper: the public IP the database sees for this admin right now,
+-- so "Add the network I'm on" works without looking anything up.
+create or replace function public.admin_current_ip()
+returns text
+language plpgsql stable security definer set search_path = public
+as $$
+begin
+  if not public.is_admin() then raise exception 'Admins only' using errcode = '42501'; end if;
+  return host(public.request_ip());
+end $$;
+
 -- =============================================================================
 -- Maker-facing RPCs
 -- =============================================================================
@@ -432,7 +503,9 @@ begin
     raise exception 'Too many wrong codes. Please ask a team member.' using errcode = '54000';
   end if;
 
-  if not exists (select 1 from public.settings_private
+  -- On the venue Wi-Fi (see trusted_networks) no code is needed.
+  if not public.request_is_trusted()
+     and not exists (select 1 from public.settings_private
                   where id = 1 and upper(event_code) = upper(btrim(coalesce(p_code, '')))) then
     insert into public.join_attempts (user_id) values (uid);
     raise exception 'That event code is not right' using errcode = '28P01';
@@ -763,6 +836,43 @@ begin
     jsonb_build_object('requests_anonymised', n_req, 'profiles_purged', n_prof, 'anon_users_deleted', n_users));
   return jsonb_build_object('requests_anonymised', n_req, 'profiles_purged', n_prof, 'anon_users_deleted', n_users);
 end $$;
+
+
+-- =============================================================================
+-- Print history for the admin dashboard. security_invoker: RLS of the
+-- underlying tables applies, so only admins see every row.
+-- =============================================================================
+create or replace view public.print_history
+with (security_invoker = on) as
+select
+  r.id,
+  r.status,
+  r.maker_id,
+  r.maker_name,
+  mp.contact                                   as maker_contact,
+  r.design_id,
+  d.name                                       as design_name,
+  d.printer_model                              as design_printer_model,
+  d.print_seconds                              as estimated_seconds,
+  d.filament_grams,
+  r.printer_id,
+  p.name                                       as printer_name,
+  r.approved_via,
+  ap.display_name                              as approved_by_name,
+  r.reason,
+  r.created_at,
+  r.approved_at,
+  r.started_at,
+  r.finished_at,
+  case when r.started_at is not null and r.finished_at is not null
+       then extract(epoch from (r.finished_at - r.started_at))::int end  as print_seconds,
+  case when r.started_at is not null
+       then extract(epoch from (r.started_at - r.created_at))::int end   as wait_seconds
+from public.print_requests r
+left join public.designs  d  on d.id  = r.design_id
+left join public.printers p  on p.id  = r.printer_id
+left join public.profiles mp on mp.id = r.maker_id
+left join public.profiles ap on ap.id = r.approved_by;
 
 -- =============================================================================
 -- Realtime: publish the tables the UI subscribes to (RLS still applies)

@@ -1,79 +1,87 @@
 /* =============================================================================
    BRAND TOKENS: change the look of the whole app here, and only here.
 
-   Source: Maker's Asylum "Make Break Create" brand kit (makebreakcreate.xyz).
-   Rules we follow from it:
-     - Yellow, (off-)white and (near-)black do almost all the work.
-       Never pure #fff / #000: grounds are #F3F3EE and #1A1A20.
-     - Yellow #FFD60A is THE brand colour. Text on yellow is always #0D0D12.
-     - Red / green / orange / purple / blue are highlights only. In this app
-       they appear ONLY where meaning needs them: errors and Stop (red),
-       "done" (green). Never large backgrounds, never body text.
-     - Square corners everywhere, 2px solid borders, hard offset shadows (no blur).
-     - Unbounded for headings, Inter for body, JetBrains Mono for labels/buttons.
-       Fonts are loaded from Google Fonts in index.html (fallbacks kept).
-     - Logo: /public/icons/ma-logo.png (light grounds), ma-symbol.png (small spaces).
+   Source: Maker's Asylum tool kit, as used by the Dot Matrix Laser Plate tool
+   (makersasylumindia.github.io/dot-matrix-keychain). Colours sampled from it:
+     - Yellow #FCBF15 is THE brand colour: active segments, primary buttons,
+       section markers. Text on yellow is ink #231F20.
+     - Ink #231F20 (the logo black). Dark grounds #191617 / #231F20, hairlines #3D3839.
+     - Neon #ECFF3E only for "live" highlights (printing progress), never text.
+     - White top bar with a yellow/black hazard stripe under it.
+     - Soft shapes: rounded cards (10px), pill buttons and segmented controls,
+       1px hairline borders, no hard shadows.
+     - Section titles: UPPERCASE, letter-spaced, with a yellow ▲ marker.
+     - System sans for text, monospace for numbers and stats.
+     - Red / green only where meaning needs them (errors and Stop, "done").
+   Logo: /public/icons/ma-logo.png (light grounds), ma-symbol.png (small spaces).
+
+   Light and dark mode: <html data-theme> is always "light" or "dark". It is set
+   before first paint by the inline script in index.html and kept in sync by
+   lib/theme.ts: device setting by default, or the top-bar toggle's choice.
    ============================================================================= */
 :root {
-  /* ---- raw brand palette (from the kit) ---- */
-  --brand-yellow: #ffd60a;
-  --brand-ink: #0d0d12;        /* text, and text on yellow */
-  --brand-ink-2: #50505c;      /* secondary text */
-  --brand-charcoal: #1a1a20;   /* borders, bars, hard shadows */
-  --brand-offwhite: #f3f3ee;   /* page ground */
-  --brand-card: #fafaf6;
-  --brand-bg-2: #eaeae3;
-  --brand-bar-ink: #f2f2ec;    /* text on a charcoal bar */
-  /* highlights: use only when meaning requires it */
-  --brand-red: #ff2e4d;
-  --brand-green: #00c46a;
+  /* ---- raw brand palette ---- */
+  --brand-yellow: #fcbf15;
+  --brand-yellow-hover: #ffcd3c;
+  --brand-neon: #ecff3e;
+  --brand-ink: #231f20;
+  --brand-night: #191617;
+  --brand-night-2: #231f20;
+  --brand-night-3: #2e2a2b;
+  --brand-hairline-dark: #3d3839;
+  --brand-white: #ffffff;
+  --brand-red: #ef3b4f;
+  --brand-green: #22b768;
 
-  /* ---- semantic colours used by app.css ---- */
+  /* ---- semantic colours (light) ---- */
   --color-primary: var(--brand-yellow);
+  --color-primary-hover: var(--brand-yellow-hover);
   --color-primary-contrast: var(--brand-ink);
-  --color-primary-soft: #fff4b8;
-  --color-accent: var(--brand-charcoal);       /* focus rings, flashes */
-  --color-accent-contrast: var(--brand-bar-ink);
+  --color-primary-soft: #fff3cf;
+  --color-accent: var(--brand-ink);              /* focus rings */
+  --color-accent-contrast: var(--brand-white);
+  --color-live: #c9a000;                         /* "printing" highlight on light grounds */
 
-  --color-bg: var(--brand-offwhite);
-  --color-surface: var(--brand-card);
-  --color-surface-2: var(--brand-bg-2);
+  --color-bg: #f5f4f2;
+  --color-surface: #ffffff;
+  --color-surface-2: #efedeb;
   --color-text: var(--brand-ink);
-  --color-text-muted: var(--brand-ink-2);
-  --color-border: var(--brand-charcoal);
-  --color-hairline: #d6d6cd;                   /* list dividers inside a card */
-  --color-bar: var(--brand-charcoal);
-  --color-bar-ink: var(--brand-bar-ink);
+  --color-text-muted: #6b6566;
+  --color-border: #dcd8d6;                       /* card / input outlines */
+  --color-border-strong: var(--brand-ink);       /* outlined pill buttons */
+  --color-hairline: #e7e4e2;
+  --color-bar: var(--brand-ink);
+  --color-bar-ink: var(--brand-white);
+  --color-topbar: var(--brand-white);            /* the top bar stays white in both modes */
+  --color-topbar-ink: var(--brand-ink);
 
-  /* status: mostly yellow/black; red and green only where meaning needs them.
-     *-text values are darkened so they pass WCAG AA as text on light grounds. */
-  --color-ok: var(--brand-green);     --color-ok-text: #00703c;   --color-ok-soft: #e3f6ea;
-  --color-warn: var(--brand-yellow);  --color-warn-text: var(--brand-ink); --color-warn-soft: #fff4b8;
-  --color-danger: var(--brand-red);   --color-danger-text: #b3001e; --color-danger-soft: #ffe5e9;
-  --color-info: var(--brand-yellow);  --color-info-text: var(--brand-ink); --color-info-soft: #fff4b8;
-  --color-idle: var(--brand-ink-2);   --color-idle-text: var(--brand-ink-2); --color-idle-soft: var(--brand-bg-2);
+  --color-ok: var(--brand-green);     --color-ok-text: #11743f;   --color-ok-soft: #e2f5ea;
+  --color-warn: var(--brand-yellow);  --color-warn-text: #6b4e00; --color-warn-soft: #fff3cf;
+  --color-danger: var(--brand-red);   --color-danger-text: #b3172b; --color-danger-soft: #fde5e8;
+  --color-info: var(--brand-yellow);  --color-info-text: var(--brand-ink); --color-info-soft: #fff3cf;
+  --color-idle: #8a8384;              --color-idle-text: #6b6566; --color-idle-soft: #efedeb;
 
   /* typography */
-  --font-heading: Unbounded, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --font-body: Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-heading: "Helvetica Neue", Helvetica, Arial, system-ui, sans-serif;
+  --font-body: "Helvetica Neue", Helvetica, Arial, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   --text-xs: 0.75rem;
   --text-sm: 0.875rem;
   --text-md: 1rem;
   --text-lg: 1.2rem;
-  --text-xl: 1.55rem;
-  --weight-heading: 800;
-  --heading-tracking: -0.01em;
-  --label-tracking: 0.05em;            /* mono labels/buttons, uppercase */
+  --text-xl: 1.6rem;
+  --weight-heading: 700;
+  --heading-tracking: 0;
+  --label-tracking: 0.08em;            /* uppercase section labels */
 
-  /* shape + spacing: the brand is square */
-  --radius-sm: 0px;
-  --radius-md: 0px;
-  --radius-lg: 0px;
-  --radius-pill: 0px;
-  --radius-dot: 9999px;                /* only true circles (status dots) */
-  --border-w: 2px;
-  --skew: -14deg;                      /* slanted bars and highlight marks */
+  /* shape + spacing */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 9999px;
+  --radius-dot: 9999px;
+  --border-w: 1px;
+  --skew: -14deg;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -81,14 +89,50 @@
   --space-5: 24px;
   --space-6: 32px;
   --tap: 48px;                         /* minimum tap target (>= 44px) */
-  --shadow-sm: 3px 3px 0 var(--brand-charcoal);
-  --shadow-md: 4px 4px 0 var(--brand-charcoal);
-  --shadow-hover: 6px 6px 0 var(--brand-charcoal);
-  --shadow-press: 1px 1px 0 var(--brand-charcoal);
-  --shadow-lg: 8px 8px 0 var(--brand-charcoal);
-  --shadow-yellow: 8px 8px 0 var(--brand-yellow);
-  --shadow-1: none;                    /* cards rely on their 2px border */
-  --shadow-2: var(--shadow-lg);        /* sheets and toasts */
+  --shadow-color: rgba(35, 31, 32, 0.12);
+  --shadow-sm: none;
+  --shadow-md: none;
+  --shadow-hover: none;
+  --shadow-press: none;
+  --shadow-lg: 0 8px 24px var(--shadow-color);
+  --shadow-yellow: 0 0 0 2px var(--brand-yellow);
+  --shadow-1: none;
+  --shadow-2: 0 12px 32px rgba(0, 0, 0, 0.25);  /* sheets and toasts */
+  --hazard: repeating-linear-gradient(-45deg, var(--brand-yellow) 0 14px, var(--brand-ink) 14px 28px);
   --nav-height: 64px;
-  --max-width: 960px;
+  --max-width: 1080px;
+  --backdrop: rgba(25, 22, 23, 0.55);
+  --logo-plate: transparent;           /* behind the full logo (black wordmark) */
+  color-scheme: light;
+}
+
+/* ---- dark: the tool's own look ---- */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-primary-soft: #3a2e10;
+  --color-accent: var(--brand-yellow);
+  --color-accent-contrast: var(--brand-ink);
+  --color-live: var(--brand-neon);
+
+  --color-bg: var(--brand-night);
+  --color-surface: var(--brand-night-2);
+  --color-surface-2: var(--brand-night);
+  --color-text: #f4f1ee;
+  --color-text-muted: #aaa3a4;
+  --color-border: var(--brand-hairline-dark);
+  --color-border-strong: #f4f1ee;
+  --color-hairline: #332e2f;
+  --color-bar: var(--brand-night-3);
+  --color-bar-ink: #f4f1ee;
+
+  --color-ok-text: #4fdc8f;    --color-ok-soft: #10301f;
+  --color-warn-text: var(--brand-yellow); --color-warn-soft: #3a2e10;
+  --color-danger-text: #ff7d8c; --color-danger-soft: #3d1419;
+  --color-info-text: var(--brand-yellow); --color-info-soft: #3a2e10;
+  --color-idle: #8a8384; --color-idle-text: #aaa3a4; --color-idle-soft: var(--brand-night-3);
+
+  --shadow-color: rgba(0, 0, 0, 0.5);
+  --shadow-2: 0 12px 32px rgba(0, 0, 0, 0.6);
+  --backdrop: rgba(0, 0, 0, 0.65);
+  --logo-plate: var(--brand-white);
 }

@@ -10,14 +10,17 @@
 import type { Api, Table } from "./api";
 import { passesTimeFilter } from "../logic/filter";
 import { canTransition, isActive } from "../logic/status";
+import { ipInNetworks } from "../logic/net";
 import type {
-  AuditEntry, BridgeStatus, Design, EventSettings, NewDesign, PlateCheck, PrintRequest, Printer,
+  AuditEntry, BridgeStatus, Design, EventSettings, HistoryRow, NetworkStatus, NewDesign, PlateCheck, PrintRequest, Printer,
   PrivateSettings, QueueEstimate, RequestStatus, Session,
 } from "../types";
 
 const KEY = "qp_demo_v1";
 const SPEED = 60;
 export const DEMO_EVENT_CODE = "MAKE2026";
+/** In demo mode every browser pretends to be at this public IP (documentation range). */
+export const DEMO_IP = "203.0.113.7";
 
 interface Profile { id: string; display_name: string; role: "admin" | "maker"; joined: boolean; contact?: string | null }
 interface DemoState {
@@ -30,6 +33,46 @@ interface DemoState {
   audit: AuditEntry[];
   bridge: BridgeStatus;
   profiles: Profile[];
+  /** finished prints from "earlier in the event", so the dashboard has something to show */
+  pastHistory: HistoryRow[];
+}
+
+// Deterministic fake history: ~60 finished prints over the last 7 days.
+function seedHistory(designs: Design[]): HistoryRow[] {
+  const makers = ["Priya", "Arjun", "Meera", "Kabir", "Zoya", "Rohan", "Ishaan", "Ananya", "Dev", "Sara", "Neel", "Tara"];
+  const printers = [{ id: "a1", name: "A1" }, { id: "a1mini", name: "A1 mini" }, { id: "p1s", name: "P1S" }];
+  const admins = ["Ana", "Vik", null];
+  let x = 7;
+  const rnd = () => { x = (x * 48271) % 2147483647; return x / 2147483647; };
+  const rows: HistoryRow[] = [];
+  const t0 = Date.now();
+  for (let i = 0; i < 60; i++) {
+    const d = designs[Math.floor(rnd() * designs.length)];
+    const p = printers.find((q) => q.name === d.printer_model) ?? printers[2];
+    const created = t0 - Math.floor(rnd() * 7 * 86400e3) - 3600e3;
+    const r = rnd();
+    const status: HistoryRow["status"] = r < 0.78 ? "done" : r < 0.86 ? "failed" : r < 0.93 ? "stopped" : "rejected";
+    const wait = Math.floor(120 + rnd() * 1500);
+    const est = d.print_seconds ?? 1200;
+    const ran = status === "done" ? Math.floor(est * (0.9 + rnd() * 0.25)) : Math.floor(est * rnd() * 0.6);
+    const started = status === "rejected" ? null : created + wait * 1000;
+    const auto = d.printer_model === "P1S" && rnd() < 0.4;
+    const iso = (ms: number | null) => (ms === null ? null : new Date(ms).toISOString());
+    const name = makers[Math.floor(rnd() * makers.length)];
+    rows.push({
+      id: 1000 + i, status, maker_id: `maker-${name.toLowerCase()}`, maker_name: name,
+      maker_contact: rnd() < 0.4 ? `${name.toLowerCase()}@example.org` : null,
+      design_id: d.id, design_name: d.name, design_printer_model: d.printer_model, estimated_seconds: d.print_seconds,
+      filament_grams: d.filament_grams, printer_id: status === "rejected" ? null : p.id, printer_name: status === "rejected" ? null : p.name,
+      approved_via: status === "rejected" ? null : auto ? "auto" : "admin",
+      approved_by_name: status === "rejected" || auto ? null : admins[Math.floor(rnd() * 2)],
+      reason: status === "failed" ? "Spaghetti detected" : status === "stopped" ? "Stopped by admin" : status === "rejected" ? "Too long for today" : null,
+      created_at: iso(created)!, approved_at: iso(started === null ? null : started - 30e3), started_at: iso(started),
+      finished_at: iso(started === null ? created + 600e3 : started + ran * 1000),
+      print_seconds: started === null ? null : ran, wait_seconds: started === null ? null : wait,
+    });
+  }
+  return rows.sort((a, b) => b.created_at.localeCompare(a.created_at));
 }
 
 const now = () => new Date().toISOString();
@@ -54,7 +97,7 @@ function seed(): DemoState {
       request_cooldown_seconds: 5, max_pending_total: 50, paused: false,
       paused_message: "Requests are paused for a moment. Please check back soon!", auto_print_global: false,
     },
-    priv: { event_code: DEMO_EVENT_CODE, ntfy_topic: null, ntfy_server: "https://ntfy.sh" },
+    priv: { event_code: DEMO_EVENT_CODE, ntfy_topic: null, ntfy_server: "https://ntfy.sh", trusted_networks: [], trusted_network_label: "venue Wi-Fi" },
     printers: [p("a1", "A1", "A1", false, 1), p("a1mini", "A1 mini", "A1 mini", false, 2), p("p1s", "P1S", "P1S", true, 3)],
     designs: [
       d(1, "keychain-tag-a1mini", "Name tag keychain", 1260, 4.2, "A1 mini", "keychain"),
@@ -67,6 +110,7 @@ function seed(): DemoState {
       d(8, "coin-a1mini", "Lab token coin", 1080, 5, "A1 mini", "coin"),
     ],
     requests: [],
+    pastHistory: [],
     audit: [],
     bridge: { last_seen: now(), version: "demo", mode: "mock", dry_run: false, message: "simulated in your browser" },
     profiles: [],
@@ -94,7 +138,14 @@ export class DemoApi implements Api {
   }
 
   // ---------------------------------------------------------------- storage
-  private load(): DemoState { return JSON.parse(localStorage.getItem(KEY)!) as DemoState; }
+  private load(): DemoState {
+    const s = JSON.parse(localStorage.getItem(KEY)!) as DemoState;
+    // demo data saved by an older version of the app
+    s.priv.trusted_networks ??= [];
+    s.priv.trusted_network_label ??= "venue Wi-Fi";
+    if (!s.pastHistory?.length) s.pastHistory = seedHistory(s.designs);
+    return s;
+  }
   private save(s: DemoState, notify = true) {
     localStorage.setItem(KEY, JSON.stringify(s));
     if (notify) { this.chan?.postMessage("changed"); this.emit(); }
@@ -146,11 +197,17 @@ export class DemoApi implements Api {
   async adminMagicLink(email: string) { await this.adminSignInPassword(email); }
 
   // ---------------------------------------------------------------- maker
+  async networkStatus(): Promise<NetworkStatus> {
+    const s = this.load();
+    return { trusted: ipInNetworks(DEMO_IP, s.priv.trusted_networks), label: s.priv.trusted_network_label };
+  }
+
   async joinEvent(code: string, name: string, contact?: string) {
     const n = name.trim();
     if (!n || n.length > 40) fail("Please enter a name (1-40 characters)");
     this.mutate((s) => {
-      if (code.trim().toUpperCase() !== s.priv.event_code.toUpperCase()) fail("That event code is not right");
+      const trusted = ipInNetworks(DEMO_IP, s.priv.trusted_networks);
+      if (!trusted && code.trim().toUpperCase() !== s.priv.event_code.toUpperCase()) fail("That event code is not right");
       let id = this.uid();
       if (!id || !s.profiles.find((p) => p.id === id)) {
         id = `maker-${Math.random().toString(36).slice(2, 10)}`;
@@ -342,6 +399,31 @@ export class DemoApi implements Api {
     return plateSvg(!!p?._plateObject, p?.status === "printing");
   }
 
+  async listHistory(since: string | null, limit = 2000): Promise<HistoryRow[]> {
+    const s = this.load();
+    this.requireAdmin(s);
+    const live: HistoryRow[] = s.requests.map((r) => {
+      const d = s.designs.find((x) => x.id === r.design_id);
+      const p = s.printers.find((x) => x.id === r.printer_id);
+      const prof = s.profiles.find((x) => x.id === r.maker_id);
+      const secs = (a: string | null, b: string | null) => (a && b ? Math.round((Date.parse(b) - Date.parse(a)) / 1000) : null);
+      return {
+        id: r.id, status: r.status, maker_id: r.maker_id, maker_name: r.maker_name, maker_contact: prof?.contact ?? null,
+        design_id: r.design_id, design_name: d?.name ?? null, design_printer_model: d?.printer_model ?? null,
+        estimated_seconds: d?.print_seconds ?? null, filament_grams: d?.filament_grams ?? null,
+        printer_id: r.printer_id, printer_name: p?.name ?? null, approved_via: r.approved_via,
+        approved_by_name: r.approved_via === "admin" ? "Demo admin" : null, reason: r.reason,
+        created_at: r.created_at, approved_at: r.approved_at, started_at: r.started_at, finished_at: r.finished_at,
+        print_seconds: r.finished_at ? secs(r.started_at, r.finished_at) : null, wait_seconds: secs(r.created_at, r.started_at),
+      };
+    });
+    return [...live, ...s.pastHistory]
+      .filter((h) => !since || h.created_at >= since)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .slice(0, limit);
+  }
+  async adminCurrentIp() { const s = this.load(); this.requireAdmin(s); return DEMO_IP; }
+
   async listAudit(limit = 100) { const s = this.load(); this.requireAdmin(s); return s.audit.slice(0, limit); }
   async listAdmins() {
     const s = this.load();
@@ -359,6 +441,7 @@ export class DemoApi implements Api {
     return this.mutate((s) => {
       this.requireAdmin(s);
       s.requests.forEach((r) => { if (["pending", "queued"].includes(r.status)) this.setStatus(r, "stopped", { reason: "Event closed" }); r.maker_name = "Maker"; });
+      s.pastHistory.forEach((h) => { h.maker_name = "Maker"; h.maker_contact = null; });
       const n = s.profiles.filter((p) => p.role === "maker").length;
       s.profiles = s.profiles.filter((p) => p.role !== "maker");
       this.audit(s, "event.purge", "makers", { profiles_purged: n });

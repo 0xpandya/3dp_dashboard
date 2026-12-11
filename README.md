@@ -12,18 +12,18 @@ and can auto-start jobs on the P1S once its camera confirms the build plate is c
  Bambu A1 / A1 mini / P1S ◄─ MQTT/FTPS/camera ─► print bridge (bridge/, Python) ──► ntfy / Telegram
 ```
 
-**Try it now, no setup:** the site runs in *demo mode* whenever no Supabase keys are
-configured. Everything (printers, auto-print, approvals) is simulated in your browser.
+**Try it now, no setup:** open the site with `?demo` (or leave `web/public/config.js` empty)
+for *demo mode*. Everything (printers, auto-print, approvals) is simulated in your browser.
 Event code `MAKE2026`. Open one tab as a Maker and a second tab at `#/admin/login`
 (any email/password) to play both roles.
 
 | Folder | What's in it |
 |---|---|
 | `web/` | Vite + vanilla TypeScript PWA. `src/tokens.css` = all brand values |
-| `supabase/` | `schema.sql`, `policies.sql`, `seed.sql`, SQL tests |
+| `supabase/` | `setup.sql` (one-shot), `schema.sql`, `policies.sql`, `seed.sql`, SQL tests |
 | `bridge/` | Print bridge: Bambu LAN client, MockPrinter, auto-print, Dockerfile, systemd unit |
 | `tools/` | `ingest_catalog.py`: turns a folder of sliced `.gcode.3mf` files into catalog entries |
-| `docs/` | [Event day runbook](docs/runbook.md), [Bambu LAN notes](docs/bambu-lan.md), [notifications](docs/notifications.md), [architecture](docs/architecture.md) |
+| `docs/` | [Event day runbook](docs/runbook.md), [Bambu LAN notes](docs/bambu-lan.md), [notifications](docs/notifications.md), [architecture](docs/architecture.md), [15–25 min MakerWorld picks](docs/makerworld-picks.md) |
 
 ---
 
@@ -41,7 +41,13 @@ Event code `MAKE2026`. Open one tab as a Maker and a second tab at `#/admin/logi
    app) and the `service_role` key (for the bridge only, keep it secret).
 
 ### 2. Create the database
-In **SQL Editor**, run these files in order (each is safe to re-run):
+**New project:** paste `supabase/setup.sql` into the **SQL Editor** and run it once. It is
+`schema.sql` + `policies.sql` + `seed.sql` in one file (regenerate with `supabase/build_setup.sh`).
+
+**Existing project (upgrading):** run `supabase/schema.sql` again (safe to re-run), then the new
+grants at the end of `policies.sql` ("Function execute rights" section onwards).
+
+The three files, if you prefer running them in order:
 1. `supabase/schema.sql`: tables, state machine, RPCs, realtime publication
 2. `supabase/policies.sql`: Row Level Security + storage buckets (`thumbnails`, `designs`, `snapshots`)
 3. `supabase/seed.sql`: the three printers, demo designs, default settings (event code `MAKE2026`)
@@ -120,8 +126,9 @@ Anything marked `TODO: verify on device` in the code has not been tested on a ph
 
 ### 7. Deploy the web app to GitHub Pages
 1. Repo **Settings → Pages → Source: GitHub Actions**.
-2. Repo **Settings → Secrets and variables → Actions → Variables**: add `SUPABASE_URL` and
-   `SUPABASE_ANON_KEY` (the public anon key; RLS protects the data). Skip this to stay in demo mode.
+2. The Supabase URL and **publishable** (anon) key live in `web/public/config.js` (committed:
+   both are public by design and RLS protects the data). Optional override: repo variables
+   `SUPABASE_URL` / `SUPABASE_ANON_KEY`. Open the site with `?demo` to use the in-browser demo.
 3. Push to `main` (or run the *Deploy to GitHub Pages* workflow manually). The site appears at
    `https://<user>.github.io/<repo>/`. Hash routing (`#/designs`) means no server rewrites are needed.
 
@@ -163,17 +170,26 @@ never sends a print command.
   `bridge/quickprint_bridge/auto_print.py` and the [runbook](docs/runbook.md).
 * **Print-time filter**: presets or sliders in **Catalog**; hidden designs are greyed out for
   admins with "hidden by time filter"; per-design *Always show / Always hide* overrides.
+* **Venue Wi-Fi (no event code)**: in **Settings → Venue Wi-Fi** admins add the venue's public
+  IP (one tap: *Add the network I'm on*). Browsers can't read the Wi-Fi name (SSID), so the
+  database checks the caller's public IP (`request_is_trusted()`, from the request headers) and
+  `join_event` skips the code for those networks. Anyone sharing that internet line can join.
+* **History dashboard** (`#/admin/history`): every print with maker, contact, printer, who
+  approved it, wait and print time; stats, per-day chart, filters and CSV export. Backed by the
+  `print_history` view (admins only through RLS).
 * **Privacy**: contact details are optional and stored only on the profile. **Settings → Purge
   maker data** anonymises everything after the event.
 
 ## Branding
-All colours, fonts, radii and spacing are CSS custom properties in **`web/src/tokens.css`**
-and follow Maker's Asylum's **Make Break Create** brand kit: yellow `#FFD60A`, off-white `#F3F3EE`
-and charcoal/ink `#1A1A20`/`#0D0D12` do the work; red and green appear only for errors/Stop
-and "done". Square corners, 2px borders, hard offset shadows, Unbounded / Inter / JetBrains Mono
-(Google Fonts, linked in `web/index.html`). Logos are in `web/public/icons/` (`ma-logo.png`,
-`ma-symbol.png`); the app icons are generated from the symbol. These are the kit's web-size PNGs,
-so swap in print vectors from the Frontify style guide for sharper install icons. Maker-facing wording lives in
+All colours, fonts, radii and spacing are CSS custom properties in **`web/src/tokens.css`**,
+sampled from Maker's Asylum's tool kit (the Dot Matrix Laser Plate tool): yellow `#FCBF15`,
+ink `#231F20`, dark grounds `#191617` / `#231F20`, white top bar with a yellow/black hazard
+stripe, rounded cards, pill buttons, UPPERCASE section labels with a yellow ▲, system
+Helvetica/Arial and monospace for numbers. Red and green appear only for errors/Stop and "done".
+
+**Light and dark mode:** follows the device setting by default; the top-bar button cycles
+device → light → dark and remembers the choice (`web/src/lib/theme.ts`, dark tokens in the
+`:root[data-theme="dark"]` block). Logos are in `web/public/icons/`. Maker-facing wording lives in
 `web/src/logic/status.ts` and `web/src/views/maker.ts` (search for `COPY:`).
 
 ## Tests
