@@ -23,7 +23,8 @@ export interface Api {
   networkStatus(): Promise<NetworkStatus>;
   joinEvent(code: string, name: string, contact?: string): Promise<void>;
   listDesigns(): Promise<Design[]>;               // makers: visible only (RLS); admins: all
-  requestPrint(designId: number): Promise<PrintRequest>;
+  /** filament = the maker's wish ("PLA · #DDC8F2", "Any" or their own words) */
+  requestPrint(designId: number, filament?: string | null): Promise<PrintRequest>;
   cancelMyRequest(id: number): Promise<void>;
   myRequests(): Promise<PrintRequest[]>;
   myQueueEstimate(): Promise<QueueEstimate | null>;
@@ -37,7 +38,8 @@ export interface Api {
   adminMagicLink(email: string): Promise<void>;
   listRequests(statuses: RequestStatus[], limit?: number): Promise<PrintRequest[]>;
   getBridgeStatus(): Promise<BridgeStatus | null>;
-  approve(id: number, printerId: string, plateConfirmed: boolean): Promise<void>;
+  /** designId = the filament version to print (a version of the requested design) */
+  approve(id: number, printerId: string, plateConfirmed: boolean, designId?: number | null): Promise<void>;
   reject(id: number, reason: string): Promise<void>;
   stop(id: number, reason: string): Promise<void>;
   control(id: number, action: "pause" | "resume"): Promise<void>;

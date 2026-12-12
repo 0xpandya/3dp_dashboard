@@ -1,5 +1,6 @@
 // Toasts, confirm dialogs and bottom sheets.
 import { esc, html, raw, type Raw } from "./dom";
+import { fmtFilament } from "../logic/filament";
 
 let wrap: HTMLElement | null = null;
 export function toast(msg: string, kind: "info" | "error" = "info", ms = 3500) {
@@ -79,3 +80,9 @@ export const icons = {
 };
 
 export { esc };
+
+/** A pill with a colour dot for a filament: "PLA · Lilac". Colour must be #RRGGBB. */
+export function filamentPill(type: string | null | undefined, color: string | null | undefined, label?: string, cls = "") {
+  const c = color && /^#[0-9a-f]{6}$/i.test(color) ? color : "transparent";
+  return html`<span class="pill fil ${cls}" style="--dot:${c}" title="${[type, color].filter(Boolean).join(" ")}">${label ?? fmtFilament(type, color)}</span>`;
+}

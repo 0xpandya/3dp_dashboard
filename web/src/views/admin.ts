@@ -3,7 +3,8 @@
 import type { Ctx } from "../main";
 import type { BridgeStatus, Design, EventSettings, PrintRequest, Printer, Roi } from "../types";
 import { assetUrl, debounce, esc, html, onAction, raw } from "../lib/dom";
-import { confirmDialog, errorMessage, sheet, toast } from "../lib/ui";
+import { confirmDialog, errorMessage, filamentPill, sheet, toast } from "../lib/ui";
+import { fmtWish, parseWish, recommend, versionsOf } from "../logic/filament";
 import { ding, unlockSound } from "../lib/sound";
 import { fmtAgo, fmtDuration, fmtGrams, fmtTemp, fmtTime } from "../logic/format";
 import { designVisibility, TIME_PRESETS } from "../logic/filter";
@@ -106,9 +107,24 @@ on conflict (id) do update set role = 'admin';`;
   return html`${msg}`;
 }
 
+/** Spools a printer reports as loaded. */
+const loadedPills = (p: Printer) => (p.loaded_filaments ?? []).length
+  ? html`${(p.loaded_filaments ?? []).map((l) => html` ${filamentPill(l.type, l.color, `${l.slot}: ${l.type}`)}`)}`
+  : html` <span class="small muted">filament not reported</span>`;
+
+/** The maker's filament wish, as a pill. */
+const wishPill = (r: PrintRequest) => {
+  const w = parseWish(r.filament_wish);
+  if (!w) return "";
+  return html` ${filamentPill(w.type, w.color, `wants ${fmtWish(r.filament_wish)}`, "wish")}`;
+};
+
 // ------------------------------------------------------------------ approve dialog
-function approveDialog(ctx: Ctx, req: PrintRequest, printers: Printer[], active: PrintRequest[]) {
+function approveDialog(ctx: Ctx, req: PrintRequest, printers: Printer[], active: PrintRequest[], designs: Design[]) {
   const model = req.design?.printer_model;
+  const versions = req.design && req.design.source !== "upload"
+    ? versionsOf(req.design, designs.some((x) => x.id === req.design!.id) ? designs : [req.design, ...designs]).filter((v) => v.enabled || v.id === req.design_id)
+    : req.design ? [req.design] : [];
   const compatible = printers.filter((p) => p.model === model);
   const busy = (p: Printer) => active.some((r) => r.printer_id === p.id && ["approved", "printing"].includes(r.status)) ||
     ["printing", "paused", "busy"].includes(p.status);
@@ -117,29 +133,50 @@ function approveDialog(ctx: Ctx, req: PrintRequest, printers: Printer[], active:
     <form class="stack" id="approve">
       <h2>Allow print?</h2>
       <p><b>${req.design?.name}</b> for <b>${req.maker_name}</b> · ${fmtDuration(req.design?.print_seconds)} · sliced for ${model}</p>
+      ${req.filament_wish ? html`<p>🧵 ${req.maker_name} asked for ${filamentPill(parseWish(req.filament_wish)?.type, parseWish(req.filament_wish)?.color, fmtWish(req.filament_wish))}. Check it before you allow the print.</p>` : ""}
       <fieldset style="border:0;padding:0;margin:0" class="stack">
         <legend class="small muted" style="margin-bottom:var(--space-2)">Printer</legend>
         ${compatible.length ? compatible.map((p) => html`
           <label class="check card" style="padding:var(--space-3)">
             <input type="radio" name="printer" value="${p.id}" ${raw(p === firstFree ? "checked" : "")} ${raw(busy(p) ? "disabled" : "")}>
             <span class="grow"><b>${p.name}</b> <span class="pill ${printerTone(p.status, p.needs_plate_clear)}">${printerLabel(p.status, p.needs_plate_clear)}</span>
+              <br><span class="small">Loaded:${loadedPills(p)}</span>
               ${busy(p) ? html`<br><span class="small muted">busy: ${p.progress ?? 0}% · ${fmtDuration(p.remaining_seconds)} left</span>` : ""}
               ${p.status === "offline" ? html`<br><span class="small muted">offline: the job will wait</span>` : ""}</span>
           </label>`) : html`<p class="error">No ${model} printer is configured.</p>`}
       </fieldset>
+      <fieldset style="border:0;padding:0;margin:0" class="stack" id="versions"></fieldset>
       <label class="check"><input type="checkbox" name="plate" required> The build plate is clean and empty</label>
       <p class="small muted">Look at the printer before approving. Only one job per printer at a time.</p>
       <div class="row"><button type="button" class="btn ghost" data-cancel>Cancel</button><span class="spacer"></span>
         <button class="btn ok big" ${raw(compatible.length ? "" : "disabled")}>Allow print</button></div>
     </form>`);
   d.querySelector("[data-cancel]")!.addEventListener("click", () => d.close());
+  // filament version: recommended from the chosen printer's loaded filament, then the maker's wish
+  const box = d.querySelector<HTMLElement>("#versions")!;
+  const showVersions = () => {
+    const pid = d.querySelector<HTMLInputElement>('input[name="printer"]:checked')?.value;
+    const p = printers.find((x) => x.id === pid);
+    const usable = versions.filter((v) => v.printer_model === model);
+    if (!usable.length || (usable.length === 1 && !usable[0].filament_type)) { box.innerHTML = ""; return; }
+    const { pick, reason } = recommend(usable, p?.loaded_filaments ?? [], req.filament_wish);
+    box.innerHTML = html`<legend class="small muted" style="margin-bottom:var(--space-2)">File to print${usable.length > 1 ? " (filament version)" : ""}</legend>
+      <div class="versions">${usable.map((v) => html`<label>
+        <input type="radio" name="version" value="${v.id}" ${raw(v.id === pick?.design.id ? "checked" : "")}>
+        <span class="grow">${filamentPill(v.filament_type, v.filament_color)} <span class="small muted">${fmtDuration(v.print_seconds)} · ${fmtGrams(v.filament_grams)}</span>
+          ${v.id === pick?.design.id ? html` <span class="pill ok">recommended</span>` : ""}</span></label>`)}</div>
+      ${reason ? html`<p class="small ${pick?.loaded ? "muted" : "error"}">${pick?.loaded ? "" : "⚠ "}${reason}</p>` : ""}`.value;
+  };
+  d.querySelectorAll('input[name="printer"]').forEach((el) => el.addEventListener("change", showVersions));
+  showVersions();
   d.querySelector("form")!.addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = new FormData(e.target as HTMLFormElement);
     const pid = String(f.get("printer") || "");
     if (!pid) return toast("Pick a printer", "error");
+    const version = f.get("version") ? Number(f.get("version")) : null;
     try {
-      await ctx.api.approve(req.id, pid, f.get("plate") === "on");
+      await ctx.api.approve(req.id, pid, f.get("plate") === "on", version);
       d.close();
       toast(`Approved for ${pid.toUpperCase()}`);
     } catch (ex) { toast(errorMessage(ex), "error", 5000); }
@@ -153,17 +190,19 @@ export async function mountRequests(ctx: Ctx) {
   let active: PrintRequest[] = [];
   let recent: PrintRequest[] = [];
   let printers: Printer[] = [];
+  let designs: Design[] = [];
   let bridge: BridgeStatus | null = null;
   let known: Set<number> | null = null;
   const fresh = new Set<number>();
 
   const load = async () => {
-    [pending, active, recent, printers, bridge] = await Promise.all([
+    [pending, active, recent, printers, bridge, designs] = await Promise.all([
       ctx.api.listRequests(["pending"]),
       ctx.api.listRequests(["approved", "queued", "printing"]),
       ctx.api.listRequests(["done", "rejected", "stopped", "failed"], 12),
       ctx.api.listPrinters(),
       ctx.api.getBridgeStatus(),
+      ctx.api.listDesigns(),
     ]);
     const ids = new Set(pending.map((r) => r.id));
     if (known) {
@@ -188,7 +227,7 @@ export async function mountRequests(ctx: Ctx) {
       ${pending.length ? html`<div class="stack">${pending.map((r) => html`
         <article class="card req ${fresh.has(r.id) ? "new" : ""}">
           ${thumb(r.design)}
-          <div><b>${r.design?.name ?? "?"}</b>${uploadPills(r.design)}<br>
+          <div><b>${r.design?.name ?? "?"}</b>${uploadPills(r.design)}${wishPill(r)}<br>
             <span class="small">${r.maker_name} · ${fmtAgo(r.created_at)}</span><br>
             <span class="small muted">${r.design?.printer_model} · ${fmtDuration(r.design?.print_seconds)} · ${fmtGrams(r.design?.filament_grams)}${r.design?.original_name ? ` · ${r.design.original_name}` : ""}</span></div>
           <div class="actions">
@@ -203,7 +242,8 @@ export async function mountRequests(ctx: Ctx) {
       <h2 class="section-title">Active</h2>
       ${active.length ? html`<div class="stack">${active.map((r) => html`
         <article class="card stack">
-          <div class="row"><b class="grow">${r.design?.name} <span class="muted small">for ${r.maker_name}</span></b>
+          <div class="row"><b class="grow">${r.design?.name} <span class="muted small">for ${r.maker_name}</span>
+            ${r.design?.filament_type ? html` ${filamentPill(r.design.filament_type, r.design.filament_color)}` : ""}${wishPill(r)}</b>
             <span class="pill ${ADMIN_STATUS_TONE[r.status]}">${r.status}${r.approved_via === "auto" ? " · auto" : ""}</span></div>
           <div class="small muted">${r.printer_id ? r.printer_id.toUpperCase() : "no printer"}${r.reason && r.status === "queued" ? ` · ${r.reason}` : ""}${r.started_at ? ` · started ${fmtTime(r.started_at)}` : ""}</div>
           ${r.status === "printing" ? html`<div class="progress"><div style="width:${r.progress}%"></div></div>
@@ -233,7 +273,7 @@ export async function mountRequests(ctx: Ctx) {
       if (on) ding();
       render();
     },
-    approve: (el) => approveDialog(ctx, find(el), printers, active),
+    approve: (el) => approveDialog(ctx, find(el), printers, active, designs),
     "admin-upload": async () => {
       const settings = await ctx.api.getSettings();
       uploadForm({
@@ -244,7 +284,7 @@ export async function mountRequests(ctx: Ctx) {
           toastUploaded(u.sliced);
           await load();
           const req = pending.find((x) => x.id === r.id);
-          if (req && !req.design?.needs_slicing) approveDialog(ctx, req, printers, active);
+          if (req && !req.design?.needs_slicing) approveDialog(ctx, req, printers, active, designs);
         },
       });
     },
@@ -324,6 +364,7 @@ export async function mountPrinters(ctx: Ctx) {
         <div><span class="muted">Nozzle / bed</span><b>${fmtTemp(p.nozzle_temp)} / ${fmtTemp(p.bed_temp)}</b></div>
       </div>
       ${p.status === "printing" || p.status === "paused" ? html`<div class="progress"><div style="width:${p.progress ?? 0}%"></div></div>` : ""}
+      <div class="small">Filament:${loadedPills(p)}</div>
       ${job ? html`<div class="small">Now: <b>${job.design?.name}</b> for ${job.maker_name}</div>` : ""}
       ${p.hms_errors?.length ? html`<div class="error">${p.hms_errors.length} printer error(s): check the printer screen.</div>` : ""}
       ${p.last_job_outcome === "failed" || p.last_job_outcome === "stopped" ? html`<div class="small error">Last job ${p.last_job_outcome}: inspect the printer.</div>` : ""}
@@ -442,8 +483,11 @@ export async function mountAdminCatalog(ctx: Ctx) {
 
   const maxMin = () => (settings.max_print_seconds == null ? 241 : Math.round(settings.max_print_seconds / 60));
   const render = () => {
-    const vis = designs.map((d) => [d, designVisibility(d, settings)] as const);
-    const shown = vis.filter(([, v]) => v === "visible").length;
+    // main designs, each followed by its filament versions
+    const mains = designs.filter((d) => !d.variant_of || !designs.some((m) => m.id === d.variant_of));
+    const ordered = mains.flatMap((m) => [m, ...designs.filter((v) => v.variant_of === m.id)]);
+    const vis = ordered.map((d) => [d, designVisibility(designs.find((m) => m.id === d.variant_of) ?? d, settings)] as const);
+    const shown = vis.filter(([d, v]) => v === "visible" && !d.variant_of && d.enabled).length;
     const max = maxMin();
     ctx.main.innerHTML = html`
       <section class="card stack">
@@ -454,24 +498,32 @@ export async function mountAdminCatalog(ctx: Ctx) {
           <input type="range" min="5" max="241" step="5" value="${max}" data-range="max" aria-label="Maximum print time in minutes"></label>
         <label class="field">Minimum print time: <b id="minlabel">${settings.min_print_seconds ? fmtDuration(settings.min_print_seconds) : "none"}</b>
           <input type="range" min="0" max="120" step="5" value="${Math.round((settings.min_print_seconds ?? 0) / 60)}" data-range="min" aria-label="Minimum print time in minutes"></label>
-        <p class="small muted">${shown} of ${designs.length} designs visible to makers. Changes apply instantly.</p>
+        <p class="small muted">${shown} of ${mains.length} designs visible to makers. Changes apply instantly.</p>
       </section>
       <h2 class="section-title">Designs <span class="spacer"></span>
         <label class="btn primary sm">＋ Add sliced file<input type="file" accept=".3mf" data-upload hidden multiple></label></h2>
+      <p class="small muted">Sliced .gcode.3mf files you put in the Supabase <b>designs</b> storage bucket show up here within a minute
+        (the bridge reads them). Add a filament version when the same design is sliced for another filament: makers pick a filament,
+        and you pick the version that matches the printer when you approve.</p>
       <div class="card">${vis.length ? vis.map(([d, v]) => html`
-        <div class="list-row ${v !== "visible" ? "dim" : ""}">
+        <div class="list-row ${v !== "visible" || !d.enabled ? "dim" : ""}" ${raw(d.variant_of ? 'style="padding-left:var(--space-6, 32px)"' : "")}>
           ${d.thumbnail_url ? html`<img src="${assetUrl(d.thumbnail_url)}" alt="" loading="lazy">` : html`<img alt="">`}
-          <div class="grow"><b>${d.name}</b><br>
+          <div class="grow"><b>${d.variant_of ? "↳ " : ""}${d.name}</b> ${d.filament_type || d.filament_color ? filamentPill(d.filament_type, d.filament_color) : html`<span class="small muted">filament unknown</span>`}<br>
             <span class="small muted">${d.printer_model} · ${fmtDuration(d.print_seconds)} · ${fmtGrams(d.filament_grams)}</span><br>
             ${v === "hidden-by-filter" ? html`<span class="pill warn">hidden by time filter</span>` : v === "force-hidden" ? html`<span class="pill danger">always hidden</span>` : v === "disabled" ? html`<span class="pill idle">disabled</span>` : d.force_visible ? html`<span class="pill ok">always shown</span>` : ""}
           </div>
-          <div class="stack" style="min-width:132px">
+          <div class="stack catalog-ctl">
             <label class="check small"><input type="checkbox" data-toggle="${d.id}" ${raw(d.enabled ? "checked" : "")}> Enabled</label>
-            <select data-override="${d.id}" aria-label="Override for ${esc(d.name)}">
+            ${d.variant_of ? "" : html`<select data-override="${d.id}" aria-label="Override for ${esc(d.name)}">
               <option value="" ${raw(d.force_visible == null ? "selected" : "")}>Follow filter</option>
               <option value="true" ${raw(d.force_visible === true ? "selected" : "")}>Always show</option>
               <option value="false" ${raw(d.force_visible === false ? "selected" : "")}>Always hide</option>
-            </select>
+            </select>`}
+            ${designs.some((x) => x.variant_of === d.id) ? "" : html`<select data-variant="${d.id}" aria-label="Filament version of">
+              <option value="">Its own design</option>
+              ${mains.filter((m) => m.id !== d.id && m.printer_model === d.printer_model).map((m) => html`<option value="${m.id}" ${raw(d.variant_of === m.id ? "selected" : "")}>Version of: ${m.name}</option>`)}
+            </select>`}
+            ${d.variant_of ? "" : html`<label class="btn ghost sm">＋ Filament version<input type="file" accept=".3mf" data-addversion="${d.id}" hidden></label>`}
           </div>
         </div>`) : html`<div class="empty-state"><div class="icon">📦</div><p>No designs yet. Add a sliced .gcode.3mf file.</p></div>`}</div>`.value;
   };
@@ -500,6 +552,13 @@ export async function mountAdminCatalog(ctx: Ctx) {
     else if (t.dataset.override !== undefined) {
       const v = t.value === "" ? null : t.value === "true";
       await wrap(() => ctx.api.updateDesign(Number(t.dataset.override), { force_visible: v }));
+    } else if (t.dataset.variant !== undefined) {
+      await wrap(() => ctx.api.updateDesign(Number(t.dataset.variant), { variant_of: t.value ? Number(t.value) : null }),
+        t.value ? "Linked as a filament version" : "Now its own design");
+      void load();
+    } else if (t.dataset.addversion !== undefined && t.files?.length) {
+      await uploadDialog(t.files[0], designs.find((d) => d.id === Number(t.dataset.addversion)));
+      t.value = "";
     } else if (t.dataset.upload !== undefined && t.files?.length) {
       for (const f of [...t.files]) await uploadDialog(f);
       t.value = "";
@@ -507,16 +566,20 @@ export async function mountAdminCatalog(ctx: Ctx) {
     if (t.dataset.range) void load();
   };
 
-  const uploadDialog = async (file: File) => {
+  const uploadDialog = async (file: File, main?: Design) => {
     let info;
     try { info = await readThreeMf(file); } catch (e) { return toast(`${file.name}: ${errorMessage(e)}`, "error", 6000); }
+    if (main && info.printer_model && info.printer_model !== main.printer_model) {
+      return toast(`${file.name} is sliced for ${info.printer_model}; ${main.name} is for ${main.printer_model}.`, "error", 6000);
+    }
     const thumbUrl = info.thumbnail ? URL.createObjectURL(info.thumbnail) : "";
     await new Promise<void>((resolve) => {
       const d = sheet(html`<form class="stack">
-        <h2>Add design</h2>
+        <h2>${main ? html`Filament version of ${main.name}` : "Add design"}</h2>
+        <p>${info!.filament_type || info!.filament_color ? html`Sliced for ${filamentPill(info!.filament_type, info!.filament_color)}` : html`<span class="small error">⚠ The file doesn't say which filament it's for.</span>`}</p>
         ${thumbUrl ? html`<div class="thumb-lg"><img src="${thumbUrl}" alt=""></div>` : ""}
         ${info!.warnings.map((w) => html`<p class="small error">⚠ ${w}</p>`)}
-        <label class="field">Name <input type="text" name="name" value="${prettyName(file.name)}" maxlength="80" required></label>
+        <label class="field">Name <input type="text" name="name" value="${main?.name ?? prettyName(file.name)}" maxlength="80" required></label>
         <label class="field">Printer model <select name="model" required>
           ${[...new Set([...(info!.printer_model ? [info!.printer_model] : []), ...models])].map((m) => html`<option ${raw(m === info!.printer_model ? "selected" : "")}>${m}</option>`)}
         </select></label>
@@ -535,8 +598,11 @@ export async function mountAdminCatalog(ctx: Ctx) {
         const name = String(f.get("name")).trim();
         const mins = f.get("mins") === "" ? null : Number(f.get("mins"));
         try {
+          let slug = slugify(main ? `${main.slug}-${info!.filament_type ?? "v"}-${(info!.filament_color ?? "").slice(1)}` : file.name);
+          for (let n = 2; main && designs.some((x) => x.slug === slug); n++) slug = slugify(`${main.slug}-${info!.filament_type ?? "v"}-${n}`);
           await ctx.api.createDesign({
-            slug: slugify(file.name), name, printer_model: String(f.get("model")),
+            slug, name, printer_model: String(f.get("model")),
+            filament_type: info!.filament_type, filament_color: info!.filament_color, variant_of: main?.id ?? null,
             print_seconds: mins == null ? null : Math.round(mins * 60),
             filament_grams: f.get("grams") === "" ? null : Number(f.get("grams")),
             plate: info!.plate, file, thumbnail: info!.thumbnail, sha256: info!.sha256,

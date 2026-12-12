@@ -7,6 +7,7 @@ import { errorMessage, sheet, toast } from "./ui";
 import { readThreeMf } from "./threemf";
 import { fileTitle, parseGcodeHeader, UPLOAD_ACCEPT, uploadKind, type UploadKind } from "../logic/printfile";
 import { fmtDuration } from "../logic/format";
+import { filamentChooser, readFilamentWish, wireFilamentChooser } from "./filament_ui";
 
 export interface Inspected {
   kind: UploadKind;
@@ -19,6 +20,8 @@ export interface Inspected {
   sliced: boolean;
   thumbnail: Blob | null;
   warnings: string[];
+  filament_type: string | null;
+  filament_color: string | null;
 }
 
 async function sha256(file: File): Promise<string | null> {
@@ -32,7 +35,7 @@ export async function inspectUpload(file: File): Promise<Inspected> {
   if (!kind) throw new Error("Pick a .gcode, .gcode.3mf, .3mf, .stl, .obj or .step file");
   const base: Inspected = {
     kind, title: fileTitle(file.name), printer_model: null, print_seconds: null, filament_grams: null, plate: 1,
-    sha256: null, sliced: kind === "sliced", thumbnail: null, warnings: [],
+    sha256: null, sliced: kind === "sliced", thumbnail: null, warnings: [], filament_type: null, filament_color: null,
   };
   const low = file.name.toLowerCase();
   if (low.endsWith(".3mf")) {
@@ -42,6 +45,7 @@ export async function inspectUpload(file: File): Promise<Inspected> {
       return {
         ...base, printer_model: i.printer_model, print_seconds: i.print_seconds, filament_grams: i.filament_grams,
         plate: i.plate, sha256: i.sha256, thumbnail: i.thumbnail, sliced: hasGcode,
+        filament_type: hasGcode ? i.filament_type : null, filament_color: hasGcode ? i.filament_color : null,
         warnings: hasGcode ? i.warnings.filter((w) => !/thumbnail/i.test(w)) : [],
       };
     } catch (e) {
@@ -113,7 +117,9 @@ export function uploadForm(opts: {
       ${wrong ? html`<p class="small error">⚠ This file was sliced for ${info.printer_model}, which isn't here. It needs re-slicing for one of our printers.</p>` : ""}
       ${info.warnings.map((w) => html`<p class="small error">⚠ ${w}</p>`)}
       ${opts.slicedOnly ? "" : html`<label class="field">Name <input type="text" name="name" value="${info.title}" maxlength="80" required></label>`}
-      <label class="field">Printer <select name="model" required>${models.map((m) => html`<option ${raw(m === info!.printer_model ? "selected" : "")}>${m}</option>`)}</select></label>`.value;
+      <label class="field">Printer <select name="model" required>${models.map((m) => html`<option ${raw(m === info!.printer_model ? "selected" : "")}>${m}</option>`)}</select></label>
+      ${opts.slicedOnly ? "" : filamentChooser(info.sliced ? [info] : [], { asSliced: info.sliced })}`.value;
+    wireFilamentChooser(details);
     details.hidden = false;
     go.disabled = !models.length;
     if (!models.length) showErr("No printers are set up yet.");
@@ -133,6 +139,8 @@ export function uploadForm(opts: {
         // a time/weight read from a file sliced for another model is meaningless
         print_seconds: info.printer_model && info.printer_model !== model ? null : info.print_seconds,
         filament_grams: info.filament_grams, plate: info.plate, sha256: info.sha256, sliced: info.sliced,
+        filament: opts.slicedOnly ? null : readFilamentWish(form),
+        filament_type: info.filament_type, filament_color: info.filament_color,
       });
       d.close();
     } catch (ex) {

@@ -33,7 +33,15 @@ export interface Design {
   original_name?: string | null;
   /** unsliced upload (.3mf project / .stl / .step / .obj): an admin attaches a sliced file first */
   needs_slicing?: boolean;
+  /** filament the file was sliced for ("PLA", "#DDC8F2") */
+  filament_type?: string | null;
+  filament_color?: string | null;
+  /** set on a filament version: the main design's id */
+  variant_of?: number | null;
 }
+
+/** One spool a printer reports: slot "Ext" (external) or "A1".."D4" (AMS). */
+export interface LoadedFilament { slot: string; type: string; color: string | null }
 
 export interface PrintRequest {
   id: number;
@@ -51,6 +59,8 @@ export interface PrintRequest {
   remaining_seconds: number | null;
   reason: string | null;
   control_requested: "stop" | "pause" | "resume" | null;
+  /** filament the maker asked for: "PLA · #DDC8F2", "Any" or their own words */
+  filament_wish?: string | null;
   design?: Design | null;
 }
 
@@ -97,6 +107,8 @@ export interface Printer {
   last_plate_check: PlateCheck | null;
   /** Bambuddy's printer id, when the print backend is Bambuddy */
   bambuddy_printer_id?: number | null;
+  /** filament loaded right now, as the bridge last saw it */
+  loaded_filaments?: LoadedFilament[];
 }
 
 export interface EventSettings {
@@ -144,6 +156,10 @@ export interface UploadRequest {
   sha256: string | null;
   /** the browser found G-code inside (sliced) */
   sliced: boolean;
+  /** filament the maker wants (wish), and what the file was sliced for */
+  filament?: string | null;
+  filament_type?: string | null;
+  filament_color?: string | null;
 }
 
 export type NewPrinter = Pick<Printer, "id" | "name" | "model"> & Partial<Printer>;
@@ -208,4 +224,8 @@ export interface NewDesign {
   file: File;
   thumbnail: Blob | null;
   sha256: string;
+  filament_type?: string | null;
+  filament_color?: string | null;
+  /** add as a filament version of this design */
+  variant_of?: number | null;
 }

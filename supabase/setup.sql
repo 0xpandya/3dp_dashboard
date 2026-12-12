@@ -95,6 +95,10 @@ create table if not exists public.printers (
 -- Bambuddy's own printer id (GET /api/v1/printers/). Used when print_backend = 'bambuddy'.
 alter table public.printers
   add column if not exists bambuddy_printer_id int;
+-- Filament the printer has loaded, pushed by the bridge from Bambuddy / the printer:
+-- [{"slot": "Ext" | "A1".."D4", "type": "PLA", "color": "#DDC8F2"}]
+alter table public.printers
+  add column if not exists loaded_filaments jsonb not null default '[]'::jsonb;
 
 -- ---------------------------------------------------------------------------
 -- designs: the pre-sliced catalog
@@ -133,6 +137,16 @@ do $$ begin
   alter table public.designs add constraint designs_source_check check (source in ('catalog','upload'));
 exception when duplicate_object then null; end $$;
 create index if not exists designs_uploaded_by_idx on public.designs (uploaded_by) where source = 'upload';
+
+-- Filament a sliced file was made for (read from the file's slice_info), and
+-- filament versions: the same design sliced for another filament is a designs row
+-- with variant_of = the main design. Makers see one card per main design and pick
+-- a filament; the admin picks the version when approving.
+alter table public.designs
+  add column if not exists filament_type  text check (filament_type is null or char_length(filament_type) <= 40),
+  add column if not exists filament_color text check (filament_color is null or filament_color ~ '^#[0-9A-Fa-f]{6}$'),
+  add column if not exists variant_of     bigint references public.designs (id) on delete cascade;
+create index if not exists designs_variant_of_idx on public.designs (variant_of) where variant_of is not null;
 
 -- ---------------------------------------------------------------------------
 -- settings: singleton, readable by every signed-in user (no secrets here!)
@@ -243,6 +257,9 @@ create table if not exists public.print_requests (
   control_requested_by uuid,
   attempts           int not null default 0
 );
+-- What the maker asked for ("PLA · #DDC8F2", "any", or their own words). The admin checks it.
+alter table public.print_requests
+  add column if not exists filament_wish text check (filament_wish is null or char_length(filament_wish) <= 80);
 
 create index if not exists print_requests_status_idx on public.print_requests (status, created_at);
 create index if not exists print_requests_maker_idx  on public.print_requests (maker_id, created_at desc);
@@ -340,8 +357,15 @@ create or replace function public.design_is_visible(d public.designs)
 returns boolean
 language sql stable security definer set search_path = public
 as $$
-  select d.enabled and d.source = 'catalog' and public.design_passes_time_filter(
-    d.print_seconds, d.force_visible, s.min_print_seconds, s.max_print_seconds)
+  select d.enabled and d.source = 'catalog' and case
+    when d.variant_of is null then public.design_passes_time_filter(
+      d.print_seconds, d.force_visible, s.min_print_seconds, s.max_print_seconds)
+    -- a filament version is visible while its main design is
+    else exists (select 1 from public.designs m
+                  where m.id = d.variant_of and m.enabled and m.source = 'catalog' and m.variant_of is null
+                    and public.design_passes_time_filter(m.print_seconds, m.force_visible,
+                                                         s.min_print_seconds, s.max_print_seconds))
+  end
   from public.settings s where s.id = 1;
 $$;
 
@@ -649,8 +673,18 @@ begin
   return prof;
 end $$;
 
+-- Tidy a maker's filament wish: one line, at most 80 characters, null when empty.
+create or replace function public.clean_filament_wish(p text)
+returns text
+language sql immutable
+as $$
+  select nullif(left(btrim(regexp_replace(coalesce(p, ''), '\s+', ' ', 'g')), 80), '');
+$$;
+
 -- Request a print from the catalog. All validation and rate limiting lives here.
-create or replace function public.request_print(p_design_id bigint)
+-- p_filament: the filament the maker would like (see print_requests.filament_wish).
+drop function if exists public.request_print(bigint);
+create or replace function public.request_print(p_design_id bigint, p_filament text default null)
 returns public.print_requests
 language plpgsql security definer set search_path = public
 as $$
@@ -665,9 +699,13 @@ begin
   if d.id is null or not public.design_is_visible(d) then
     raise exception 'That design is not available right now' using errcode = '22023';
   end if;
+  -- requests always point at the main design; the admin picks the filament version
+  if d.variant_of is not null then
+    select * into d from public.designs where id = d.variant_of;
+  end if;
 
-  insert into public.print_requests (maker_id, maker_name, design_id)
-  values (prof.id, prof.display_name, d.id)
+  insert into public.print_requests (maker_id, maker_name, design_id, filament_wish)
+  values (prof.id, prof.display_name, d.id, public.clean_filament_wish(p_filament))
   returning * into r;
   return r;
 end $$;
@@ -688,10 +726,12 @@ $$;
 -- 'designs' bucket under uploads/<user id>/ (storage policy below), then calls this.
 -- p_sliced lets the browser say a .3mf contains G-code (Bambu Studio "Export plate
 -- sliced file" saved as .3mf); the bridge still fails safe if it doesn't.
+drop function if exists public.request_upload_print(text, text, text, int, real, int, text, boolean);
 create or replace function public.request_upload_print(
   p_path text, p_name text, p_printer_model text,
   p_print_seconds int default null, p_filament_grams real default null,
-  p_plate int default 1, p_sha256 text default null, p_sliced boolean default null)
+  p_plate int default 1, p_sha256 text default null, p_sliced boolean default null,
+  p_filament text default null, p_filament_type text default null, p_filament_color text default null)
 returns public.print_requests
 language plpgsql security definer set search_path = public, storage
 as $$
@@ -738,17 +778,20 @@ begin
   end if;
 
   insert into public.designs (slug, name, file_path, file_sha256, print_seconds, filament_grams,
-                              printer_model, plate, enabled, source, uploaded_by, original_name, needs_slicing)
+                              printer_model, plate, enabled, source, uploaded_by, original_name, needs_slicing,
+                              filament_type, filament_color)
   values ('upload-' || replace(gen_random_uuid()::text, '-', ''),
           coalesce(nullif(left(btrim(regexp_replace(clean_name, '(\.gcode)?\.(3mf|gcode|stl|obj|step|stp)$', '', 'i')), 80), ''), 'My file'),
           'storage:' || p_path, p_sha256,
           case when p_print_seconds >= 0 then p_print_seconds end,
           case when p_filament_grams >= 0 then p_filament_grams end,
-          p_printer_model, p_plate, true, 'upload', prof.id, clean_name, kind = 'model')
+          p_printer_model, p_plate, true, 'upload', prof.id, clean_name, kind = 'model',
+          nullif(left(btrim(coalesce(p_filament_type, '')), 40), ''),
+          case when p_filament_color ~ '^#[0-9A-Fa-f]{6}$' then upper(p_filament_color) end)
   returning * into d;
 
-  insert into public.print_requests (maker_id, maker_name, design_id)
-  values (prof.id, prof.display_name, d.id)
+  insert into public.print_requests (maker_id, maker_name, design_id, filament_wish)
+  values (prof.id, prof.display_name, d.id, public.clean_filament_wish(p_filament))
   returning * into r;
   return r;
 end $$;
@@ -817,14 +860,19 @@ end $$;
 
 -- Approve ("Allow print"). Idempotent: approving an already-approved request on
 -- the same printer is a no-op that returns the row.
+-- p_design_id: the filament version to print (the request's design, or another
+-- version of the same catalog design). Null keeps the request's design.
+drop function if exists public.approve_request(bigint, text, boolean);
 create or replace function public.approve_request(
-  p_request_id bigint, p_printer_id text, p_plate_confirmed boolean default false)
+  p_request_id bigint, p_printer_id text, p_plate_confirmed boolean default false,
+  p_design_id bigint default null)
 returns public.print_requests
 language plpgsql security definer set search_path = public
 as $$
 declare
   r public.print_requests;
   d public.designs;
+  cur public.designs;
   p public.printers;
   busy int;
 begin
@@ -832,12 +880,21 @@ begin
 
   select * into r from public.print_requests where id = p_request_id for update;
   if r.id is null then raise exception 'Request not found' using errcode = 'P0002'; end if;
-  if r.status = 'approved' and r.printer_id = p_printer_id then return r; end if;   -- idempotent
+  if r.status = 'approved' and r.printer_id = p_printer_id
+     and (p_design_id is null or p_design_id = r.design_id) then return r; end if;   -- idempotent
   if r.status not in ('pending','queued') then
     raise exception 'Request is already %', r.status using errcode = '22023';
   end if;
 
-  select * into d from public.designs where id = r.design_id;
+  select * into cur from public.designs where id = r.design_id;
+  d := cur;
+  if p_design_id is not null and p_design_id <> cur.id then
+    select * into d from public.designs where id = p_design_id;
+    if d.id is null or cur.source <> 'catalog' or d.source <> 'catalog'
+       or coalesce(d.variant_of, d.id) <> coalesce(cur.variant_of, cur.id) then
+      raise exception 'Pick a version of the requested design' using errcode = '22023';
+    end if;
+  end if;
   select * into p from public.printers where id = p_printer_id for update;
   if p.id is null or not p.enabled then raise exception 'Printer not available' using errcode = '22023'; end if;
   if d.needs_slicing then
@@ -862,6 +919,7 @@ begin
 
   update public.print_requests
      set status = 'approved', printer_id = p.id, approved_at = now(), approved_by = auth.uid(),
+         design_id = d.id,
          approved_via = 'admin', plate_confirmed = coalesce(p_plate_confirmed, false),
          reason = null, control_requested = null
    where id = r.id
@@ -869,7 +927,9 @@ begin
 
   perform public.write_audit('request.approve', 'request:' || r.id,
     jsonb_build_object('printer', p.id, 'design', d.slug, 'maker', r.maker_name,
-                       'plate_confirmed', coalesce(p_plate_confirmed, false)));
+                       'plate_confirmed', coalesce(p_plate_confirmed, false),
+                       'filament', concat_ws(' ', d.filament_type, d.filament_color),
+                       'filament_wish', r.filament_wish));
   return r;
 end $$;
 
@@ -1256,15 +1316,15 @@ revoke execute on all functions in schema public from public, anon;
 grant execute on function
   public.is_admin(),
   public.join_event(text, text, text),
-  public.request_print(bigint),
-  public.request_upload_print(text, text, text, int, real, int, text, boolean),
+  public.request_print(bigint, text),
+  public.request_upload_print(text, text, text, int, real, int, text, boolean, text, text, text),
   public.upload_file_kind(text),
   public.admin_attach_sliced_file(bigint, text, text, int, real, int, text),
   public.admin_set_bambuddy_key(text),
   public.admin_bambuddy_key_info(),
   public.cancel_my_request(bigint),
   public.my_queue_estimate(),
-  public.approve_request(bigint, text, boolean),
+  public.approve_request(bigint, text, boolean, bigint),
   public.reject_request(bigint, text),
   public.stop_request(bigint, text),
   public.control_request(bigint, text),

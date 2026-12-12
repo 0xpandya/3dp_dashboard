@@ -120,5 +120,23 @@ class FakeDB:
     async def download(self, bucket: str, path: str) -> bytes:
         return self.storage[f"{bucket}/{path}"]
 
+    async def list_files(self, bucket: str, prefix: str = "") -> list[dict]:
+        out = []
+        for k, v in self.storage.items():
+            b, _, path = k.partition("/")
+            if b != bucket or not path.startswith(prefix):
+                continue
+            rest = path[len(prefix):]
+            if "/" in rest:
+                folder = rest.split("/", 1)[0]
+                if not any(o["name"] == folder for o in out):
+                    out.append({"name": folder, "id": None, "metadata": None})
+            else:
+                out.append({"name": rest, "id": rest, "metadata": {"eTag": str(hash(v)), "size": len(v)}})
+        return out
+
+    def public_url(self, bucket: str, path: str) -> str:
+        return f"http://x/storage/v1/object/public/{bucket}/{path}"
+
     async def close(self) -> None:
         pass

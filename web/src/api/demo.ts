@@ -12,7 +12,7 @@ import { passesTimeFilter } from "../logic/filter";
 import { canTransition, isActive } from "../logic/status";
 import { ipInNetworks } from "../logic/net";
 import type {
-  AuditEntry, BambuddyStatus, BridgeStatus, Design, EventSettings, HistoryRow, KeyInfo, NetworkStatus, NewDesign, NewPrinter,
+  AuditEntry, LoadedFilament, BambuddyStatus, BridgeStatus, Design, EventSettings, HistoryRow, KeyInfo, NetworkStatus, NewDesign, NewPrinter,
   PlateCheck, PrintRequest, Printer, PrivateSettings, QueueEstimate, RequestStatus, Session, UploadRequest,
 } from "../types";
 import { uploadKind } from "../logic/printfile";
@@ -79,11 +79,18 @@ function seedHistory(designs: Design[]): HistoryRow[] {
 }
 
 const now = () => new Date().toISOString();
+const DEMO_LOADED: Record<string, LoadedFilament[]> = {
+  a1: [{ slot: "Ext", type: "PETG", color: "#A4AAAC" }],
+  a1mini: [{ slot: "A1", type: "PLA", color: "#FFFFFF" }, { slot: "A2", type: "PLA", color: "#000000" }],
+  p1s: [{ slot: "A1", type: "PLA", color: "#FFFFFF" }, { slot: "A2", type: "PETG", color: "#0A2989" }],
+};
 
 function seed(): DemoState {
-  const d = (id: number, slug: string, name: string, secs: number, grams: number, model: string, thumb: string): Design => ({
+  const d = (id: number, slug: string, name: string, secs: number, grams: number, model: string, thumb: string,
+    fil: [string, string] = ["PLA", "#FFFFFF"], variant_of: number | null = null): Design => ({
     id, slug, name, description: null, file_path: `local:demo/${slug}.gcode.3mf`, thumbnail_url: `demo-thumbs/${thumb}.svg`,
     print_seconds: secs, filament_grams: grams, printer_model: model, plate: 1, enabled: true, force_visible: null, sort_order: id,
+    filament_type: fil[0], filament_color: fil[1], variant_of,
   });
   const p = (id: string, name: string, model: string, cam: boolean, order: number) => ({
     id, name, model, sort_order: order, enabled: true, camera_available: cam, auto_print_supported: cam, auto_print_enabled: false,
@@ -91,7 +98,7 @@ function seed(): DemoState {
     hms_errors: [], current_request_id: null, needs_plate_clear: false, last_job_outcome: null, last_seen: now(),
     snapshot_path: cam ? "demo" : null, snapshot_at: cam ? now() : null, snapshot_requested_at: null, calibrate_requested_at: null,
     reference_path: null, reference_at: null, plate_roi: cam ? { x: 0.1, y: 0.35, w: 0.8, h: 0.6 } : null, last_plate_check: null,
-    _plateObject: false, _reference: false,
+    _plateObject: false, _reference: false, loaded_filaments: DEMO_LOADED[id] ?? [],
   });
   return {
     seq: 100,
@@ -116,7 +123,9 @@ function seed(): DemoState {
       d(5, "mini-vase-p1s", "Spiral mini vase", 5400, 18.7, "P1S", "vase"),
       d(6, "bookmark-a1", "Hex bookmark", 1500, 3.8, "A1", "bookmark"),
       d(7, "articulated-snake-p1s", "Articulated snake", 8400, 31, "P1S", "snake"),
-      d(8, "coin-a1mini", "Lab token coin", 1080, 5, "A1 mini", "coin"),
+      d(8, "coin-a1mini", "Lab token coin", 1080, 5, "A1 mini", "coin", ["PLA", "#FCBF15"]),
+      d(9, "bookmark-a1-petg", "Hex bookmark", 1560, 4.1, "A1", "bookmark", ["PETG", "#A4AAAC"], 6),
+      d(10, "keychain-tag-a1mini-black", "Name tag keychain", 1260, 4.2, "A1 mini", "keychain", ["PLA", "#000000"], 1),
     ],
     requests: [],
     pastHistory: [],
@@ -124,6 +133,10 @@ function seed(): DemoState {
     bridge: { last_seen: now(), version: "demo", mode: "mock", dry_run: false, message: "simulated in your browser" },
     profiles: [],
   };
+}
+
+function cleanWish(w: string | null | undefined): string | null {
+  return (w ?? "").replace(/\s+/g, " ").trim().slice(0, 80) || null;
 }
 
 function fail(msg: string): never {
@@ -159,6 +172,7 @@ export class DemoApi implements Api {
     s.priv.bambuddy_url ??= null;
     s.bambuddy ??= { checked_at: null, ok: false, error: null, printers: [] };
     s.bambuddyKey ??= null;
+    for (const p of s.printers) p.loaded_filaments ??= DEMO_LOADED[p.id] ?? [];
     return s;
   }
   private save(s: DemoState, notify = true) {
@@ -182,8 +196,13 @@ export class DemoApi implements Api {
   private withDesign(s: DemoState, r: PrintRequest): PrintRequest {
     return { ...r, design: s.designs.find((d) => d.id === r.design_id) ?? null };
   }
-  private visible(s: DemoState, d: Design) {
-    return d.enabled && (d.source ?? "catalog") === "catalog" && passesTimeFilter(d.print_seconds, d.force_visible, s.settings.min_print_seconds, s.settings.max_print_seconds);
+  private visible(s: DemoState, d: Design): boolean {
+    if (!d.enabled || (d.source ?? "catalog") !== "catalog") return false;
+    if (d.variant_of) {
+      const m = s.designs.find((x) => x.id === d.variant_of);
+      return !!m && !m.variant_of && this.visible(s, m);
+    }
+    return passesTimeFilter(d.print_seconds, d.force_visible, s.settings.min_print_seconds, s.settings.max_print_seconds);
   }
   private setStatus(r: PrintRequest, to: RequestStatus, extra: Partial<PrintRequest> = {}) {
     if (!canTransition(r.status, to)) fail(`Invalid request status change ${r.status} -> ${to}`);
@@ -241,13 +260,14 @@ export class DemoApi implements Api {
     return s.designs.filter((d) => (d.source ?? "catalog") === "catalog" && (admin || this.visible(s, d))).sort((a, b) => a.sort_order - b.sort_order);
   }
 
-  async requestPrint(designId: number) {
+  async requestPrint(designId: number, filament?: string | null) {
     return this.mutate((s) => {
       const me = this.me(s);
       if (!me?.joined) fail("Please enter the event code again");
       if (s.settings.paused) fail(s.settings.paused_message || "Requests are paused");
-      const d = s.designs.find((x) => x.id === designId);
+      let d = s.designs.find((x) => x.id === designId);
       if (!d || !this.visible(s, d)) fail("That design is not available right now");
+      if (d.variant_of) d = s.designs.find((x) => x.id === d!.variant_of)!;
       const mine = s.requests.filter((r) => r.maker_id === me.id);
       const active = mine.filter((r) => isActive(r.status)).length;
       if (active >= s.settings.per_maker_limit) fail(`You already have ${active} active request(s). Wait until it is done.`);
@@ -256,7 +276,7 @@ export class DemoApi implements Api {
       const r: PrintRequest = {
         id: ++s.seq, maker_id: me.id, maker_name: me.display_name, design_id: d.id, printer_id: null, status: "pending",
         created_at: now(), approved_at: null, approved_via: null, started_at: null, finished_at: null, progress: 0,
-        remaining_seconds: null, reason: null, control_requested: null,
+        remaining_seconds: null, reason: null, control_requested: null, filament_wish: cleanWish(filament),
       };
       s.requests.push(r);
       return r;
@@ -281,12 +301,13 @@ export class DemoApi implements Api {
         thumbnail_url: null, print_seconds: u.print_seconds ?? 1200, filament_grams: u.filament_grams, printer_model: u.printer_model,
         plate: u.plate, enabled: true, force_visible: null, sort_order: 0, source: "upload", uploaded_by: me.id,
         original_name: u.file.name, needs_slicing: kind === "model" && !u.sliced,
+        filament_type: u.filament_type ?? null, filament_color: u.filament_color ?? null,
       };
       s.designs.push(d);
       const r: PrintRequest = {
         id: ++s.seq, maker_id: me.id, maker_name: me.display_name, design_id: d.id, printer_id: null, status: "pending",
         created_at: now(), approved_at: null, approved_via: null, started_at: null, finished_at: null, progress: 0,
-        remaining_seconds: null, reason: null, control_requested: null,
+        remaining_seconds: null, reason: null, control_requested: null, filament_wish: cleanWish(u.filament),
       };
       s.requests.push(r);
       return r;
@@ -330,21 +351,27 @@ export class DemoApi implements Api {
   }
   async getBridgeStatus() { return this.load().bridge; }
 
-  async approve(id: number, printerId: string, plateConfirmed: boolean) {
+  async approve(id: number, printerId: string, plateConfirmed: boolean, designId?: number | null) {
     this.mutate((s) => {
       this.requireAdmin(s);
       const r = s.requests.find((x) => x.id === id) ?? fail("Request not found");
-      if (r.status === "approved" && r.printer_id === printerId) return;
+      if (r.status === "approved" && r.printer_id === printerId && (!designId || designId === r.design_id)) return;
       if (!["pending", "queued"].includes(r.status)) fail(`Request is already ${r.status}`);
       const p = s.printers.find((x) => x.id === printerId) ?? fail("Printer not available");
-      const d = s.designs.find((x) => x.id === r.design_id)!;
+      const cur = s.designs.find((x) => x.id === r.design_id)!;
+      let d = cur;
+      if (designId && designId !== cur.id) {
+        d = s.designs.find((x) => x.id === designId) ?? fail("Pick a version of the requested design");
+        if ((d.source ?? "catalog") !== "catalog" || (cur.source ?? "catalog") !== "catalog"
+          || (d.variant_of ?? d.id) !== (cur.variant_of ?? cur.id)) fail("Pick a version of the requested design");
+      }
       if (d.needs_slicing) fail("This file still needs slicing: attach a sliced file first");
       if (p.model !== d.printer_model) fail(`This design is sliced for ${d.printer_model}, not ${p.model}`);
       if (s.requests.some((x) => x.printer_id === p.id && ["approved", "printing"].includes(x.status)) || ["printing", "paused"].includes(p.status))
         fail(`${p.name} is busy`);
       if (p.needs_plate_clear && !plateConfirmed) fail(`Confirm the build plate on ${p.name} is clear first`);
       if (plateConfirmed) { p.needs_plate_clear = false; p.last_job_outcome = null; p._plateObject = false; }
-      this.setStatus(r, "approved", { printer_id: p.id, approved_at: now(), approved_via: "admin", reason: null });
+      this.setStatus(r, "approved", { printer_id: p.id, approved_at: now(), approved_via: "admin", reason: null, design_id: d.id });
       this.audit(s, "request.approve", `request:${r.id}`, { printer: p.id, design: d.slug, maker: r.maker_name, plate_confirmed: plateConfirmed });
     });
   }
@@ -418,6 +445,7 @@ export class DemoApi implements Api {
         id: existing?.id ?? ++s.seq, slug: d.slug, name: d.name, description: null, file_path: `storage:${d.slug}.gcode.3mf`,
         thumbnail_url: thumb, print_seconds: d.print_seconds, filament_grams: d.filament_grams, printer_model: d.printer_model,
         plate: d.plate, enabled: true, force_visible: null, sort_order: existing?.sort_order ?? s.designs.length + 1,
+        filament_type: d.filament_type ?? null, filament_color: d.filament_color ?? null, variant_of: d.variant_of ?? null,
       };
       if (existing) Object.assign(existing, row); else s.designs.push(row);
       this.audit(s, "designs.create", `designs:${row.id}`, { slug: d.slug });
