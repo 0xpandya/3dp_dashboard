@@ -7,16 +7,17 @@
 insert into public.settings (id) values (1) on conflict (id) do nothing;
 insert into public.settings_private (id, event_code) values (1, 'MAKE2026') on conflict (id) do nothing;
 insert into public.bridge_status (id) values (1) on conflict (id) do nothing;
+insert into public.bridge_secrets (id) values (1) on conflict (id) do nothing;
+insert into public.bambuddy_status (id) values (1) on conflict (id) do nothing;
 
--- Printer ids must match [printers.<id>] in bridge/printers.toml.
+-- Printer ids must match [printers.<id>] in bridge/printers.toml. Admins edit and add
+-- printers in the web app (Config), so re-running this file doesn't overwrite them.
 insert into public.printers (id, name, model, sort_order, camera_available, auto_print_supported)
 values
   ('a1',      'A1',      'A1',      1, false, false),
   ('a1mini',  'A1 mini', 'A1 mini', 2, false, false),
   ('p1s',     'P1S',     'P1S',     3, true,  true)
-on conflict (id) do update
-  set name = excluded.name, model = excluded.model, sort_order = excluded.sort_order,
-      camera_available = excluded.camera_available, auto_print_supported = excluded.auto_print_supported;
+on conflict (id) do nothing;
 
 -- Demo designs. file_path 'local:demo/...' files don't exist: in mock mode the
 -- MockPrinter accepts any path, so the full flow works with zero hardware.

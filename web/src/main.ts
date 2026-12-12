@@ -10,6 +10,7 @@ import { icons } from "./lib/ui";
 import { mountJoin, mountCatalog, mountMyPrint } from "./views/maker";
 import { mountAdminLogin, mountRequests, mountPrinters, mountAdminCatalog, mountSettings } from "./views/admin";
 import { mountHistory } from "./views/history";
+import { mountConfig } from "./views/config";
 import { applyTheme, mountThemeToggle, watchDevice } from "./lib/theme";
 
 declare global {
@@ -38,6 +39,7 @@ const ROUTES: Record<string, Route> = {
   "/admin/history": { mount: mountHistory, area: "admin", title: "History" },
   "/admin/catalog": { mount: mountAdminCatalog, area: "admin", title: "Catalog" },
   "/admin/settings": { mount: mountSettings, area: "admin", title: "Settings" },
+  "/admin/config": { mount: mountConfig, area: "admin", title: "Configuration" },
 };
 
 const MAKER_NAV = [
@@ -49,6 +51,7 @@ const ADMIN_NAV = [
   { route: "/admin/printers", label: "Printers", icon: icons.printer },
   { route: "/admin/history", label: "History", icon: icons.chart },
   { route: "/admin/catalog", label: "Catalog", icon: icons.box },
+  { route: "/admin/config", label: "Config", icon: icons.sliders },
   { route: "/admin/settings", label: "Settings", icon: icons.cog },
 ];
 

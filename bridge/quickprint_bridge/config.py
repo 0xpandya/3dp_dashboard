@@ -64,11 +64,11 @@ class AutoPrintConfig:
 class PrinterConfig:
     id: str
     model: str
-    driver: str = "mock"                   # 'bambu' | 'mock'
+    driver: str = "mock"                   # 'bambu' | 'mock' ('bambuddy' is set from the dashboard, not here)
     host: str = ""
     serial: str = ""
     access_code: str = ""
-    camera: str = "none"                   # 'none' | 'jpeg6000' | 'rtsps'
+    camera: str = "none"                   # 'none' | 'jpeg6000' | 'rtsps' | 'bambuddy' (set by the bridge)
     sd_url_template: str = "file:///sdcard/{filename}"   # TODO: verify on device per model/firmware
     print_options: PrintOptions = field(default_factory=PrintOptions)
     auto_print: AutoPrintConfig = field(default_factory=AutoPrintConfig)

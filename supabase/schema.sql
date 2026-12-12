@@ -85,6 +85,9 @@ create table if not exists public.printers (
   last_plate_check      jsonb,         -- {verdict, confidence, method, reasons[], snapshot_path, at, auto_started}
   updated_at            timestamptz not null default now()
 );
+-- Bambuddy's own printer id (GET /api/v1/printers/). Used when print_backend = 'bambuddy'.
+alter table public.printers
+  add column if not exists bambuddy_printer_id int;
 
 -- ---------------------------------------------------------------------------
 -- designs: the pre-sliced catalog
@@ -109,6 +112,20 @@ create table if not exists public.designs (
   created_at      timestamptz not null default now(),
   updated_at      timestamptz not null default now()
 );
+-- Maker / admin uploads are stored as designs too (source = 'upload'), so the
+-- bridge, history and queue estimates treat them like catalog designs. They
+-- never appear in the catalog (design_is_visible) and only their uploader and
+-- admins can read them. Files that still need slicing (.3mf project, .stl, .step,
+-- .obj) wait for an admin to attach a sliced file before they can be approved.
+alter table public.designs
+  add column if not exists source        text not null default 'catalog',
+  add column if not exists uploaded_by   uuid,
+  add column if not exists original_name text,
+  add column if not exists needs_slicing boolean not null default false;
+do $$ begin
+  alter table public.designs add constraint designs_source_check check (source in ('catalog','upload'));
+exception when duplicate_object then null; end $$;
+create index if not exists designs_uploaded_by_idx on public.designs (uploaded_by) where source = 'upload';
 
 -- ---------------------------------------------------------------------------
 -- settings: singleton, readable by every signed-in user (no secrets here!)
@@ -147,6 +164,50 @@ create table if not exists public.settings_private (
 alter table public.settings_private
   add column if not exists trusted_networks text[] not null default '{}',
   add column if not exists trusted_network_label text not null default 'venue Wi-Fi';
+
+-- Own-file uploads (Makers and admins). Public so the maker screen can show or hide the button.
+alter table public.settings
+  add column if not exists uploads_enabled boolean not null default true,
+  add column if not exists upload_max_mb   int     not null default 50;
+do $$ begin
+  alter table public.settings add constraint settings_upload_max_mb_check check (upload_max_mb between 1 and 500);
+exception when duplicate_object then null; end $$;
+
+-- How the bridge sends jobs: 'lan' = straight to the printers (printers.toml),
+-- 'bambuddy' = through a Bambuddy server (https://github.com/maziggy/bambuddy).
+-- The Bambuddy API key is NOT stored here: see bridge_secrets (write-only for admins).
+alter table public.settings_private
+  add column if not exists print_backend text not null default 'lan',
+  add column if not exists bambuddy_url  text,
+  add column if not exists bambuddy_check_requested_at timestamptz;
+do $$ begin
+  alter table public.settings_private add constraint settings_private_backend_check
+    check (print_backend in ('lan','bambuddy'));
+exception when duplicate_object then null; end $$;
+do $$ begin
+  alter table public.settings_private add constraint settings_private_bambuddy_url_check
+    check (bambuddy_url is null or bambuddy_url ~ '^https?://[^\s/]+(/.*)?$');
+exception when duplicate_object then null; end $$;
+
+-- Secrets the bridge needs. RLS on with no policies and no grants: only the
+-- service role (the bridge) can read it. Admins write it via admin_set_bambuddy_key().
+create table if not exists public.bridge_secrets (
+  id               int primary key default 1 check (id = 1),
+  bambuddy_api_key text,
+  updated_at       timestamptz not null default now()
+);
+
+-- What the bridge last saw on the Bambuddy server (admins only): connection
+-- result and the printers Bambuddy manages, so admins can link them below.
+create table if not exists public.bambuddy_status (
+  id         int primary key default 1 check (id = 1),
+  checked_at timestamptz,
+  ok         boolean not null default false,
+  error      text,
+  printers   jsonb not null default '[]'::jsonb   -- [{id, name, model, serial, connected, state}]
+);
+insert into public.bridge_secrets (id) values (1) on conflict (id) do nothing;
+insert into public.bambuddy_status (id) values (1) on conflict (id) do nothing;
 
 -- ---------------------------------------------------------------------------
 -- print_requests
@@ -272,7 +333,7 @@ create or replace function public.design_is_visible(d public.designs)
 returns boolean
 language sql stable security definer set search_path = public
 as $$
-  select d.enabled and public.design_passes_time_filter(
+  select d.enabled and d.source = 'catalog' and public.design_passes_time_filter(
     d.print_seconds, d.force_visible, s.min_print_seconds, s.max_print_seconds)
   from public.settings s where s.id = 1;
 $$;
@@ -527,9 +588,12 @@ begin
   return jsonb_build_object('ok', true, 'display_name', name);
 end $$;
 
--- Request a print. All validation and rate limiting lives here.
-create or replace function public.request_print(p_design_id bigint)
-returns public.print_requests
+-- Checks shared by request_print and request_upload_print: signed in, joined
+-- with the current event code, not paused, per-maker limit, cooldown, queue size.
+-- Admins (printing their own file) skip the event-code, pause and limit checks.
+-- Internal: not granted to API roles.
+create or replace function public.request_guard()
+returns public.profiles
 language plpgsql security definer set search_path = public
 as $$
 declare
@@ -537,11 +601,9 @@ declare
   prof public.profiles;
   s public.settings;
   sp public.settings_private;
-  d public.designs;
   active_count int;
   pending_total int;
   last_at timestamptz;
-  r public.print_requests;
 begin
   if uid is null then raise exception 'Not signed in' using errcode = '28000'; end if;
 
@@ -549,6 +611,8 @@ begin
   perform pg_advisory_xact_lock(hashtext(uid::text));
 
   select * into prof from public.profiles where id = uid;
+  if prof.id is not null and prof.role = 'admin' then return prof; end if;
+
   select * into s  from public.settings where id = 1;
   select * into sp from public.settings_private where id = 1;
 
@@ -557,11 +621,6 @@ begin
   end if;
   if s.paused then
     raise exception '%', coalesce(s.paused_message, 'Requests are paused') using errcode = '55000';
-  end if;
-
-  select * into d from public.designs where id = p_design_id;
-  if d.id is null or not public.design_is_visible(d) then
-    raise exception 'That design is not available right now' using errcode = '22023';
   end if;
 
   select count(*) into active_count from public.print_requests
@@ -580,9 +639,109 @@ begin
   if pending_total >= s.max_pending_total then
     raise exception 'The queue is full right now. Please try again later.' using errcode = '54000';
   end if;
+  return prof;
+end $$;
+
+-- Request a print from the catalog. All validation and rate limiting lives here.
+create or replace function public.request_print(p_design_id bigint)
+returns public.print_requests
+language plpgsql security definer set search_path = public
+as $$
+declare
+  prof public.profiles;
+  d public.designs;
+  r public.print_requests;
+begin
+  prof := public.request_guard();
+
+  select * into d from public.designs where id = p_design_id;
+  if d.id is null or not public.design_is_visible(d) then
+    raise exception 'That design is not available right now' using errcode = '22023';
+  end if;
 
   insert into public.print_requests (maker_id, maker_name, design_id)
-  values (uid, prof.display_name, d.id)
+  values (prof.id, prof.display_name, d.id)
+  returning * into r;
+  return r;
+end $$;
+
+-- File types a Maker may upload. Sliced files print as they are; the rest wait
+-- for an admin to slice them (Bambu Studio / Bambuddy) and attach the result.
+create or replace function public.upload_file_kind(p_name text)
+returns text
+language sql immutable
+as $$
+  select case
+    when lower(p_name) ~ '\.(gcode\.3mf|gcode)$' then 'sliced'
+    when lower(p_name) ~ '\.(3mf|stl|obj|step|stp)$' then 'model'
+  end;
+$$;
+
+-- Request a print of the caller's own file. The browser first uploads it to the
+-- 'designs' bucket under uploads/<user id>/ (storage policy below), then calls this.
+-- p_sliced lets the browser say a .3mf contains G-code (Bambu Studio "Export plate
+-- sliced file" saved as .3mf); the bridge still fails safe if it doesn't.
+create or replace function public.request_upload_print(
+  p_path text, p_name text, p_printer_model text,
+  p_print_seconds int default null, p_filament_grams real default null,
+  p_plate int default 1, p_sha256 text default null, p_sliced boolean default null)
+returns public.print_requests
+language plpgsql security definer set search_path = public, storage
+as $$
+declare
+  prof public.profiles;
+  s public.settings;
+  kind text;
+  size_bytes bigint;
+  d public.designs;
+  r public.print_requests;
+  clean_name text := left(regexp_replace(coalesce(p_name, ''), '[\r\n\t]', ' ', 'g'), 120);
+begin
+  prof := public.request_guard();
+  select * into s from public.settings where id = 1;
+  if not s.uploads_enabled and prof.role <> 'admin' then
+    raise exception 'Uploading your own files is turned off right now' using errcode = '55000';
+  end if;
+  if p_path is null or p_path !~ ('^uploads/' || prof.id::text || '/[A-Za-z0-9._-]{1,160}$') then
+    raise exception 'Invalid upload path' using errcode = '22023';
+  end if;
+  kind := public.upload_file_kind(p_path);
+  if kind is null then
+    raise exception 'Upload a .gcode, .gcode.3mf, .3mf, .stl, .obj or .step file' using errcode = '22023';
+  end if;
+  if kind = 'model' and lower(p_path) ~ '\.3mf$' and coalesce(p_sliced, false) then kind := 'sliced'; end if;
+  if not exists (select 1 from public.printers where enabled and model = p_printer_model) then
+    raise exception 'No % printer here. Pick one of the printers at this event.', coalesce(p_printer_model, '?')
+      using errcode = '22023';
+  end if;
+  if p_plate is null or p_plate not between 1 and 64 then
+    raise exception 'Plate must be between 1 and 64' using errcode = '22023';
+  end if;
+
+  -- the object must exist (uploaded by this user); check its size where storage is present
+  if to_regclass('storage.objects') is not null then
+    execute 'select (metadata->>''size'')::bigint from storage.objects where bucket_id = ''designs'' and name = $1'
+      into size_bytes using p_path;
+    if size_bytes is null then
+      raise exception 'Upload not found. Please try again.' using errcode = 'P0002';
+    end if;
+    if size_bytes > s.upload_max_mb::bigint * 1024 * 1024 then
+      raise exception 'File is too big (max % MB)', s.upload_max_mb using errcode = '54000';
+    end if;
+  end if;
+
+  insert into public.designs (slug, name, file_path, file_sha256, print_seconds, filament_grams,
+                              printer_model, plate, enabled, source, uploaded_by, original_name, needs_slicing)
+  values ('upload-' || replace(gen_random_uuid()::text, '-', ''),
+          coalesce(nullif(left(btrim(regexp_replace(clean_name, '(\.gcode)?\.(3mf|gcode|stl|obj|step|stp)$', '', 'i')), 80), ''), 'My file'),
+          'storage:' || p_path, p_sha256,
+          case when p_print_seconds >= 0 then p_print_seconds end,
+          case when p_filament_grams >= 0 then p_filament_grams end,
+          p_printer_model, p_plate, true, 'upload', prof.id, clean_name, kind = 'model')
+  returning * into d;
+
+  insert into public.print_requests (maker_id, maker_name, design_id)
+  values (prof.id, prof.display_name, d.id)
   returning * into r;
   return r;
 end $$;
@@ -674,6 +833,9 @@ begin
   select * into d from public.designs where id = r.design_id;
   select * into p from public.printers where id = p_printer_id for update;
   if p.id is null or not p.enabled then raise exception 'Printer not available' using errcode = '22023'; end if;
+  if d.needs_slicing then
+    raise exception 'This file still needs slicing: attach a sliced file first' using errcode = '55000';
+  end if;
   if p.model <> d.printer_model then
     raise exception 'This design is sliced for %, not %', d.printer_model, p.model using errcode = '22023';
   end if;
@@ -845,6 +1007,78 @@ end $$;
 
 
 -- =============================================================================
+-- Uploads + print backend configuration (admin)
+-- =============================================================================
+
+-- Attach a sliced file to an uploaded request that needed slicing (or replace
+-- the file of any upload). The admin uploads it to uploads/<admin id>/ first.
+create or replace function public.admin_attach_sliced_file(
+  p_request_id bigint, p_path text, p_printer_model text,
+  p_print_seconds int default null, p_filament_grams real default null,
+  p_plate int default 1, p_sha256 text default null)
+returns public.designs
+language plpgsql security definer set search_path = public
+as $$
+declare r public.print_requests; d public.designs;
+begin
+  if not public.is_admin() then raise exception 'Admins only' using errcode = '42501'; end if;
+  select * into r from public.print_requests where id = p_request_id;
+  if r.id is null then raise exception 'Request not found' using errcode = 'P0002'; end if;
+  if r.status not in ('pending','queued') then
+    raise exception 'Request is already %', r.status using errcode = '22023';
+  end if;
+  select * into d from public.designs where id = r.design_id;
+  if d.source <> 'upload' then raise exception 'Only uploaded files can be replaced' using errcode = '22023'; end if;
+  if p_path is null or p_path !~ ('^uploads/' || auth.uid()::text || '/[A-Za-z0-9._-]{1,160}$')
+     or lower(p_path) !~ '\.(gcode\.3mf|gcode|3mf)$' then
+    raise exception 'Attach a sliced .gcode.3mf or .gcode file' using errcode = '22023';
+  end if;
+  if not exists (select 1 from public.printers where model = p_printer_model) then
+    raise exception 'No % printer is configured', coalesce(p_printer_model, '?') using errcode = '22023';
+  end if;
+  update public.designs
+     set file_path = 'storage:' || p_path, file_sha256 = p_sha256, printer_model = p_printer_model,
+         print_seconds = coalesce(p_print_seconds, print_seconds),
+         filament_grams = coalesce(p_filament_grams, filament_grams),
+         plate = coalesce(p_plate, 1), needs_slicing = false
+   where id = d.id
+  returning * into d;
+  perform public.write_audit('request.attach_sliced', 'request:' || r.id,
+    jsonb_build_object('file', p_path, 'model', p_printer_model));
+  return d;
+end $$;
+
+-- The Bambuddy API key is write-only for admins: they can set or clear it, and
+-- see whether one is set, but never read it back. Only the bridge reads it.
+create or replace function public.admin_set_bambuddy_key(p_key text)
+returns boolean
+language plpgsql security definer set search_path = public
+as $$
+declare k text := nullif(btrim(coalesce(p_key, '')), '');
+begin
+  if not public.is_admin() then raise exception 'Admins only' using errcode = '42501'; end if;
+  if k is not null and char_length(k) > 200 then raise exception 'That key is too long' using errcode = '22023'; end if;
+  insert into public.bridge_secrets (id, bambuddy_api_key, updated_at) values (1, k, now())
+  on conflict (id) do update set bambuddy_api_key = excluded.bambuddy_api_key, updated_at = now();
+  update public.settings_private set bambuddy_check_requested_at = now() where id = 1;
+  perform public.write_audit(case when k is null then 'bambuddy.key_cleared' else 'bambuddy.key_set' end,
+    'settings_private:1', '{}'::jsonb);
+  return k is not null;
+end $$;
+
+create or replace function public.admin_bambuddy_key_info()
+returns jsonb
+language plpgsql stable security definer set search_path = public
+as $$
+declare k text; at timestamptz;
+begin
+  if not public.is_admin() then raise exception 'Admins only' using errcode = '42501'; end if;
+  select bambuddy_api_key, updated_at into k, at from public.bridge_secrets where id = 1;
+  return jsonb_build_object('set', k is not null, 'hint', case when k is not null then '…' || right(k, 4) end,
+                            'updated_at', at);
+end $$;
+
+-- =============================================================================
 -- Print history for the admin dashboard. security_invoker: RLS of the
 -- underlying tables applies, so only admins see every row.
 -- =============================================================================
@@ -887,7 +1121,7 @@ do $$
 declare t text;
 begin
   if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
-    foreach t in array array['print_requests','printers','designs','settings','bridge_status','audit_log'] loop
+    foreach t in array array['print_requests','printers','designs','settings','bridge_status','audit_log','bambuddy_status','settings_private'] loop
       begin
         execute format('alter publication supabase_realtime add table public.%I', t);
       exception when duplicate_object then null;

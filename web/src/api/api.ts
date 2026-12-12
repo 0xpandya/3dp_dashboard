@@ -3,11 +3,12 @@
 //   DemoApi     (api/demo.ts)     - in-browser simulation with mock printers, used when
 //                                   no Supabase URL is configured (e.g. a fresh GitHub Pages deploy)
 import type {
-  AuditEntry, BridgeStatus, Design, EventSettings, HistoryRow, NetworkStatus, NewDesign, PrintRequest, Printer, PrivateSettings,
-  QueueEstimate, RequestStatus, Session,
+  AuditEntry, BambuddyStatus, BridgeStatus, Design, EventSettings, HistoryRow, KeyInfo, NetworkStatus, NewDesign, NewPrinter,
+  PrintRequest, Printer, PrivateSettings, QueueEstimate, RequestStatus, Session, UploadRequest,
 } from "../types";
 
-export type Table = "print_requests" | "printers" | "designs" | "settings" | "bridge_status" | "audit_log";
+export type Table = "print_requests" | "printers" | "designs" | "settings" | "bridge_status" | "audit_log"
+  | "settings_private" | "bambuddy_status";
 
 export interface Api {
   readonly mode: "demo" | "supabase";
@@ -28,6 +29,8 @@ export interface Api {
   myQueueEstimate(): Promise<QueueEstimate | null>;
   getSettings(): Promise<EventSettings>;
   listPrinters(): Promise<Printer[]>;
+  /** Upload an own file (to storage) and request a print of it. Admins can use it too. */
+  uploadAndRequest(u: UploadRequest): Promise<PrintRequest>;
 
   // admin
   adminSignInPassword(email: string, password: string): Promise<void>;
@@ -54,6 +57,21 @@ export interface Api {
   listHistory(since: string | null, limit?: number): Promise<HistoryRow[]>;
   /** The public IP the server sees for this admin (to add the venue Wi-Fi). */
   adminCurrentIp(): Promise<string | null>;
+
+  // admin: uploads
+  /** Signed download link for an uploaded file (to slice it), or null. */
+  fileUrl(design: Design): Promise<string | null>;
+  /** Replace an uploaded request's file with a sliced one. */
+  attachSlicedFile(requestId: number, u: UploadRequest): Promise<void>;
+
+  // admin: configuration dashboard
+  listAllPrinters(): Promise<Printer[]>;
+  createPrinter(p: NewPrinter): Promise<void>;
+  deletePrinter(id: string): Promise<void>;
+  getBambuddyStatus(): Promise<BambuddyStatus | null>;
+  getBambuddyKeyInfo(): Promise<KeyInfo>;
+  /** null clears the key */
+  setBambuddyKey(key: string | null): Promise<void>;
 
   // realtime: cb fires (debounced by the caller) when any listed table changes
   subscribe(tables: Table[], cb: () => void): () => void;

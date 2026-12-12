@@ -7,6 +7,7 @@ import { assetUrl, debounce, html, onAction, raw } from "../lib/dom";
 import { confirmDialog, errorMessage, sheet, toast } from "../lib/ui";
 import { fmtDuration, fmtGrams, fmtTime } from "../logic/format";
 import { isActive, MAKER_STATUS } from "../logic/status";
+import { toastUploaded, uploadForm } from "../lib/upload";
 
 // ------------------------------------------------------------------ join
 export function mountJoin(ctx: Ctx) {
@@ -87,9 +88,12 @@ export async function mountCatalog(ctx: Ctx) {
   let designs: Design[] = [];
   let settings: EventSettings | null = null;
   let active: PrintRequest | undefined;
+  let models: string[] = [];
 
   const load = async () => {
-    [designs, settings] = await Promise.all([ctx.api.listDesigns(), ctx.api.getSettings()]);
+    let printers;
+    [designs, settings, printers] = await Promise.all([ctx.api.listDesigns(), ctx.api.getSettings(), ctx.api.listPrinters()]);
+    models = [...new Set(printers.map((p) => p.model))];
     const mine = await ctx.api.myRequests();
     active = mine.find((r) => isActive(r.status));
     ctx.setNavBadge("/my", active ? 1 : 0);
@@ -105,6 +109,10 @@ export async function mountCatalog(ctx: Ctx) {
           <span class="grow"><b>Your print: ${MAKER_STATUS[active.status].label}</b><br><span class="small muted">${active.design?.name ?? ""}</span></span>
           <span aria-hidden="true">›</span></a>` : ""}
       <h1>Pick a design</h1>
+      ${settings?.uploads_enabled ? html`<div class="card row own-file" style="margin-bottom:var(--space-4)">
+          <span style="font-size:28px" aria-hidden="true">📁</span>
+          <span class="grow"><b>Got your own file?</b><br><span class="small muted">G-code prints right away; .3mf, .stl or .step files are sliced by the team.</span></span>
+          <button class="btn primary" data-action="upload">Upload</button></div>` : ""}
       ${designs.length
         ? html`<div class="grid">${designs.map(designCard)}</div>`
         : html`<div class="empty-state"><div class="icon">🧺</div><p>No designs are available right now.</p><p class="small">Check back in a few minutes.</p></div>`}`.value;
@@ -144,7 +152,20 @@ export async function mountCatalog(ctx: Ctx) {
     });
   };
 
-  const off = onAction(ctx.main, { open: (el) => open(Number(el.dataset.id)) });
+  const upload = () => {
+    const blocked = settings?.paused ? (settings.paused_message || "Requests are paused") : active ? "You already have a print in progress." : "";
+    if (blocked) return toast(blocked, "error", 4000);
+    uploadForm({
+      title: "Print your own file", models, maxMb: settings?.upload_max_mb ?? 50, submit: "Send to the team",
+      onSubmit: async (u) => {
+        await ctx.api.uploadAndRequest(u);
+        toastUploaded(u.sliced);
+        ctx.go("#/my");
+      },
+    });
+  };
+
+  const off = onAction(ctx.main, { open: (el) => open(Number(el.dataset.id)), upload });
   const unsub = ctx.api.subscribe(["designs", "settings", "print_requests"], debounce(() => void load(), 300));
   await load();
   return () => { off(); unsub(); };
@@ -161,7 +182,7 @@ export async function mountMyPrint(ctx: Ctx) {
     ctx.setNavBadge("/my", mine.some((r) => isActive(r.status)) ? 1 : 0);
     if (!current) {
       ctx.main.innerHTML = html`<div class="empty-state"><div class="icon">🖨️</div><h2>No print yet</h2>
-        <p>Pick something you like and tap "Request print".</p><a class="btn primary" href="#/designs">Browse designs</a></div>`.value;
+        <p>Pick something you like and tap "Request print", or upload your own file.</p><a class="btn primary" href="#/designs">Browse designs</a></div>`.value;
       return;
     }
     const st = MAKER_STATUS[current.status];
@@ -173,6 +194,7 @@ export async function mountMyPrint(ctx: Ctx) {
         <h1>${st.label}</h1>
         <p><b>${current.design?.name ?? "Your design"}</b>${current.printer_id ? ` · ${current.printer_id.toUpperCase()}` : ""}</p>
         <p>${current.reason && !isActive(current.status) ? current.reason : st.text}</p>
+        ${current.design?.needs_slicing && isActive(current.status) ? html`<p class="small">📐 Your file is waiting for the team to slice it.</p>` : ""}
         ${current.status === "printing" ? html`
           <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${current.progress}"><div style="width:${current.progress}%"></div></div>
           <p class="row" style="justify-content:space-between;margin-top:var(--space-2)"><b>${current.progress}%</b><span>${fmtDuration(current.remaining_seconds)} left</span></p>
