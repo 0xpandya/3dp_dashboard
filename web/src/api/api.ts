@@ -3,7 +3,7 @@
 //   DemoApi     (api/demo.ts)     - in-browser simulation with mock printers, used when
 //                                   no Supabase URL is configured (e.g. a fresh GitHub Pages deploy)
 import type {
-  AuditEntry, BambuddyStatus, BridgeStatus, Design, EventSettings, HistoryRow, KeyInfo, NetworkStatus, NewDesign, NewPrinter,
+  AuditEntry, BambuddyStatus, BridgeStatus, Design, DesignFile, EventSettings, HistoryRow, KeyInfo, NetworkStatus, NewDesign, NewPrinter,
   PrintRequest, Printer, PrivateSettings, QueueEstimate, RequestStatus, Session, UploadRequest,
 } from "../types";
 
@@ -47,6 +47,12 @@ export interface Api {
   updatePrinter(id: string, patch: Partial<Printer>): Promise<void>;
   updateDesign(id: number, patch: Partial<Design>): Promise<void>;
   createDesign(d: NewDesign): Promise<void>;
+  /** Delete a design and its filament versions (and their files). Refused while print requests point at it. */
+  deleteDesign(id: number): Promise<void>;
+  /** Swap a design's sliced file; time, weight, filament and picture follow the new file. */
+  replaceDesignFile(id: number, f: DesignFile): Promise<void>;
+  /** Replace a design's picture (WebP/PNG/JPEG). */
+  setDesignThumbnail(id: number, image: Blob): Promise<void>;
   updateSettings(patch: Partial<EventSettings>): Promise<void>;
   getPrivateSettings(): Promise<PrivateSettings>;
   updatePrivateSettings(patch: Partial<PrivateSettings>): Promise<void>;

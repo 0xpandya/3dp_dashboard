@@ -266,5 +266,14 @@ pre.sql { white-space: pre-wrap; word-break: break-all; font-family: var(--font-
 .versions { display: grid; gap: var(--space-2); }
 .versions label { display: flex; gap: var(--space-2); align-items: center; padding: 10px; border-radius: var(--radius-md, 12px); border: var(--border-w) solid var(--color-border); cursor: pointer; }
 .versions label:has(input:checked) { border-color: var(--color-text); }
-.catalog-ctl { width: 150px; flex: none; }
-.catalog-ctl select, .catalog-ctl .btn { width: 100%; max-width: 150px; font-size: 13px; }
+.cat-tools { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-3); }
+.cat-tools input[type="search"] { flex: 1 1 200px; }
+.cat-tools select { flex: 0 1 160px; }
+.cat-item { display: flex; flex-direction: column; gap: var(--space-3); }
+.cat-thumb { width: 72px; height: 72px; flex: none; border-radius: 12px; overflow: hidden; display: grid; place-items: center; background: var(--color-surface-2, rgba(0,0,0,.04)); border: var(--border-w) solid var(--color-border); padding: 0; font-size: 28px; cursor: pointer; }
+.cat-thumb.lg { width: 112px; height: 112px; cursor: default; }
+.cat-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.cat-file { display: flex; align-items: center; gap: var(--space-2); padding: 8px 10px; border-radius: 10px; border: var(--border-w) solid var(--color-border); }
+.cat-file .mono, .mono { font-family: var(--font-mono); font-size: 11px; word-break: break-all; }
+.cat-item select.sm { width: auto; font-size: 13px; }
+.dim { opacity: .6; }
