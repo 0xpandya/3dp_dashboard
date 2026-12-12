@@ -171,7 +171,9 @@ def merge_state(status: Optional[dict], item: Optional[dict], err: Optional[str]
     if item and st.connected:
         q = (item.get("status") or "").lower()
         gs = (st.gcode_state or "").upper()
-        if q == "pending" and gs in ("IDLE", "FINISH", "FAILED", ""):
+        # pending = Bambuddy hasn't sent it yet; printing = sent, but the printer may
+        # still report the previous job's IDLE/FINISH/FAILED for a moment
+        if q in QUEUE_ACTIVE and gs in ("IDLE", "FINISH", "FAILED", ""):
             st.gcode_state = "PREPARE"
             st.progress = 0
         elif q in QUEUE_DEAD and gs not in ("RUNNING", "PREPARE", "SLICING", "PAUSE"):

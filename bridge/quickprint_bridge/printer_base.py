@@ -18,7 +18,11 @@ from .config import PrintOptions
 # gcode_state values reported by Bambu printers (community-documented; see
 # docs/bambu-lan.md). TODO: verify on device - firmware can add states.
 RUNNING_STATES = {"RUNNING", "PREPARE", "SLICING"}
-IDLE_STATES = {"IDLE", "FINISH"}
+# FAILED counts as idle for starting: Bambu printers keep reporting FAILED after a
+# failed or cancelled print until the next job starts (Bambuddy starts from it too).
+# A real fault still blocks the start through hms_errors / print_error, and the
+# admin always confirms the plate when approving.
+IDLE_STATES = {"IDLE", "FINISH", "FAILED"}
 
 
 @dataclass
@@ -59,7 +63,7 @@ class PrinterState:
             return "printer is offline"
         gs = (self.gcode_state or "").upper()
         if gs not in IDLE_STATES:
-            return f"printer state is {gs or 'unknown'} (needs IDLE or FINISH)"
+            return f"printer state is {gs or 'unknown'} (needs IDLE, FINISH or FAILED)"
         if self.hms_errors:
             return f"printer reports {len(self.hms_errors)} HMS error(s)"
         if self.print_error:

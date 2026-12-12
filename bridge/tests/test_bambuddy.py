@@ -97,6 +97,18 @@ def test_merge_state_pending_item_reads_as_prepare():
     assert st.gcode_state == "PREPARE" and st.status == "printing"
 
 
+def test_merge_state_dispatched_item_on_leftover_failed_state():
+    st = merge_state({"connected": True, "state": "FAILED"}, {"status": "printing"})
+    assert st.gcode_state == "PREPARE"
+
+
+def test_printer_left_in_failed_state_can_start():
+    st = merge_state({"connected": True, "state": "FAILED"}, None)
+    assert st.idle_problem() is None
+    st = merge_state({"connected": True, "state": "FAILED", "hms_errors": [{"code": "0500_1", "severity": 1}]}, None)
+    assert "HMS" in st.idle_problem()
+
+
 def test_merge_state_dead_item_reads_as_failed():
     st = merge_state({"connected": True, "state": "IDLE"}, {"status": "failed"})
     assert st.gcode_state == "FAILED" and st.status == "error"
