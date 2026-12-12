@@ -118,6 +118,9 @@ def static_gates(*, settings: dict, printer_row: dict, printer_cfg: PrinterConfi
 
     # 2. printer state
     problem = state.idle_problem()
+    if not problem and (state.gcode_state or "").upper() == "FAILED":
+        # manual starts may go from FAILED (a person checked the plate); auto-print may not
+        problem = "printer reports its last print FAILED: a person must check it and start one job by hand"
     if problem:
         checks.append(GateCheck("printer_state", False, problem))
     elif cfg.require_door_closed and state.door_open is not False:

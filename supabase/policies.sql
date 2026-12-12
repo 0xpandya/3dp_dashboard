@@ -137,6 +137,10 @@ grant execute on function
   public.admin_current_ip()
 to authenticated;
 
+-- The bridge (service role) updates print_requests, which fires the state-machine
+-- trigger and its helper functions: it needs execute on every function.
+grant execute on all functions in schema public to service_role;
+
 -- The join page asks "am I on the venue Wi-Fi?" before the Maker has signed in.
 grant execute on function public.network_status() to anon, authenticated;
 
