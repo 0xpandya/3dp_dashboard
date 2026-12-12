@@ -89,3 +89,8 @@ If you'd rather not store the key in Supabase, leave it empty in Config and set
   in Bambuddy, or use an admin's key.
 * **A Bambu printer only allows a few LAN connections.** When a printer is linked to Bambuddy the
   bridge closes its own LAN connection to it. Don't run another LAN tool against it at the same time.
+* **"Bambuddy: No filament loaded on this printer matches the file …"**: Bambuddy checks the
+  loaded filament against the material and colour sliced into the file. Load the filament the
+  file asks for (external spool or AMS) and press *Send again*, or reslice the file for the
+  filament that's loaded. Any other reason starting with "Bambuddy:" is copied from Bambuddy's
+  queue history.

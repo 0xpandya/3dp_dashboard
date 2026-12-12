@@ -293,3 +293,27 @@ def test_unsliced_upload_is_requeued(tmp_path):
         for c in b.clients.values():
             await c.close()
     asyncio.run(go())
+
+
+def test_bambuddy_failure_reason_reaches_the_request(tmp_path):
+    async def go():
+        fake = FakeBambuddy()
+        b, db, d = make_bridge(tmp_path, fake)
+        db.get("settings_private", 1).update(print_backend="bambuddy", bambuddy_url="http://bambuddy.lan:8000")
+        db.get("bridge_secrets", 1)["bambuddy_api_key"] = "bb_good"
+        db.get("printers", "p1s")["bambuddy_printer_id"] = 7
+        await b.tick()
+        r = db.request(d["id"], status="approved", printer_id="p1s", approved_via="admin",
+                       approved_at=datetime.now(timezone.utc).isoformat())
+        await b.tick()
+        item_id = max(fake.queue)
+        fake.queue[item_id].update(status="failed", error_message="No filament loaded matches the file. It needs PLA")
+        await asyncio.sleep(0.1)
+        await b.clients["p1s"].poll()
+        await b.tick()
+        row = db.get("print_requests", r["id"])
+        assert row["status"] == "failed"
+        assert row["reason"].startswith("Bambuddy: No filament loaded")
+        for c in b.clients.values():
+            await c.close()
+    asyncio.run(go())
