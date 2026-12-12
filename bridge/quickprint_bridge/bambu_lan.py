@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .config import PrinterConfig, PrintOptions
-from .printer_base import PrinterClient, PrinterError, PrinterState
+from .printer_base import PrinterClient, PrinterError, PrinterState, loaded_filaments
 
 log = logging.getLogger(__name__)
 
@@ -258,6 +258,7 @@ class BambuLanPrinter(PrinterClient):
             print_error=int(r.get("print_error") or 0),
             door_open=door_open,
             current_file=r.get("subtask_name") or r.get("gcode_file"),
+            loaded_filaments=loaded_filaments(r.get("ams"), r.get("vt_tray")),
         )
 
     async def request_full_status(self) -> None:

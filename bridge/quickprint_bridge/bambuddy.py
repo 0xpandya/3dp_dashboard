@@ -38,7 +38,7 @@ from typing import Any, Optional
 import httpx
 
 from .config import PrintOptions
-from .printer_base import PrinterClient, PrinterError, PrinterState
+from .printer_base import PrinterClient, PrinterError, PrinterState, loaded_filaments
 
 log = logging.getLogger("bridge.bambuddy")
 
@@ -165,6 +165,7 @@ def merge_state(status: Optional[dict], item: Optional[dict], err: Optional[str]
             hms_errors=[{"code": h.get("code"), "severity": h.get("severity")} for h in hms],
             door_open=status.get("door_open"),
             current_file=status.get("subtask_name") or status.get("current_print"),
+            loaded_filaments=loaded_filaments(status.get("ams"), status.get("vt_tray")),
         )
     if err and not status:
         st.connected = False

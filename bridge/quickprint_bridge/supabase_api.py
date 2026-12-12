@@ -80,6 +80,24 @@ class SupabaseClient:
         self._raise(r)
         return r.content
 
+    async def list_files(self, bucket: str, prefix: str = "") -> list[dict[str, Any]]:
+        """Objects directly under `prefix` (no recursion). Folders come back with id None."""
+        out: list[dict[str, Any]] = []
+        offset = 0
+        while True:
+            r = await self.http.post(f"{self.url}/storage/v1/object/list/{bucket}",
+                                     json={"prefix": prefix, "limit": 1000, "offset": offset,
+                                           "sortBy": {"column": "name", "order": "asc"}})
+            self._raise(r)
+            page = r.json()
+            out.extend(page)
+            if len(page) < 1000:
+                return out
+            offset += 1000
+
+    def public_url(self, bucket: str, path: str) -> str:
+        return f"{self.url}/storage/v1/object/public/{bucket}/{quote(path)}"
+
     @staticmethod
     def _raise(r: httpx.Response) -> None:
         if r.status_code >= 400:

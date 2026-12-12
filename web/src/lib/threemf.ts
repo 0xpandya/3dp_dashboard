@@ -85,6 +85,18 @@ export interface ThreeMfInfo {
   thumbnail: Blob | null;
   warnings: string[];
   sha256: string;
+  /** "PLA" (or "PLA+PETG"), and the colour used most */
+  filament_type: string | null;
+  filament_color: string | null;
+}
+
+/** slice_info <filament type="PLA" color="#DDC8F2" used_g="5.1"/> list -> type + main colour. */
+export function filamentOf(fils: { type: string; color: string; used_g: number }[]): { type: string | null; color: string | null } {
+  let used = fils.some((f) => f.used_g > 0) ? fils.filter((f) => f.used_g > 0) : fils;
+  used = [...used].sort((a, b) => b.used_g - a.used_g);
+  const types = [...new Set(used.map((f) => f.type.trim()).filter(Boolean))];
+  const color = used.map((f) => f.color.trim()).find((c) => /^#[0-9a-f]{6}/i.test(c))?.slice(0, 7).toUpperCase() ?? null;
+  return { type: types.join("+").slice(0, 40) || null, color };
 }
 
 export async function readThreeMf(file: File): Promise<ThreeMfInfo> {
@@ -99,6 +111,7 @@ export async function readThreeMf(file: File): Promise<ThreeMfInfo> {
   let print_seconds: number | null = null;
   let filament_grams: number | null = null;
   let printer_model: string | null = null;
+  let filament: { type: string | null; color: string | null } = { type: null, color: null };
   const si = byName.get("Metadata/slice_info.config");
   if (si) {
     const xml = new DOMParser().parseFromString(new TextDecoder().decode(await readFile(buf, si)), "application/xml");
@@ -114,6 +127,8 @@ export async function readThreeMf(file: File): Promise<ThreeMfInfo> {
         if (g > 0) filament_grams = Math.round(g * 100) / 100;
       }
       if (m.printer_model_id && MODEL_IDS[m.printer_model_id]) printer_model = MODEL_IDS[m.printer_model_id];
+      filament = filamentOf([...chosen.querySelectorAll(":scope > filament")].map((f) => ({
+        type: f.getAttribute("type") ?? "", color: f.getAttribute("color") ?? "", used_g: Number(f.getAttribute("used_g") || 0) })));
     }
   } else warnings.push("No slice info: print time unknown.");
 
@@ -139,7 +154,8 @@ export async function readThreeMf(file: File): Promise<ThreeMfInfo> {
 
   const digest = await crypto.subtle.digest("SHA-256", buf);
   const sha256 = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-  return { printer_model, print_seconds, filament_grams, plate, thumbnail, warnings, sha256 };
+  return { printer_model, print_seconds, filament_grams, plate, thumbnail, warnings, sha256,
+    filament_type: filament.type, filament_color: filament.color };
 }
 
 async function toWebp(png: Blob, max: number): Promise<Blob> {

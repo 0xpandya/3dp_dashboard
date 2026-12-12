@@ -200,6 +200,35 @@ select pg_temp.assert((select count(*) from public.bambuddy_status) = 0, 'makers
 reset role;
 select pg_temp.assert((select bambuddy_api_key from public.bridge_secrets) = 'bb_secret_1234', 'bridge (service role) reads the key');
 
+-- filament versions + maker's filament wish
+insert into auth.users (id, is_anonymous) values ('00000000-0000-0000-0000-0000000000b5', true);
+update public.settings set paused = false, max_print_seconds = 1800;
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000a', false);
+update public.designs set filament_type = 'PLA', filament_color = '#FFFFFF' where slug = 'bookmark-a1';
+insert into public.designs (slug, name, file_path, printer_model, print_seconds, filament_type, filament_color, variant_of)
+values ('bookmark-a1-petg', 'Hex bookmark', 'storage:bookmark-petg.gcode.3mf', 'A1', 1500, 'PETG', '#A4AAAC',
+        (select id from public.designs where slug = 'bookmark-a1'))
+returning id as v1 \gset
+select pg_temp.expect_error($$update public.designs set filament_color = 'white' where slug = 'bookmark-a1'$$, 'check');
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b5', false);
+select public.join_event('NEWCODE1', 'Fil');
+select pg_temp.assert((select count(*) from public.designs where variant_of is not null) = 1, 'makers see filament versions');
+select (public.request_print(:v1, E'  PETG \n· #A4AAAC  ')).id as f1 \gset
+select pg_temp.assert((select r.filament_wish = 'PETG · #A4AAAC' and d.slug = 'bookmark-a1'
+  from public.print_requests r join public.designs d on d.id = r.design_id where r.id = :f1),
+  'request points at the main design and keeps the tidied wish');
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000a', false);
+update public.printers set needs_plate_clear = false, status = 'idle' where id = 'a1';
+select pg_temp.expect_error(format('select public.approve_request(%s, %L, true, %s)', :f1, 'a1',
+  (select id from public.designs where slug = 'coin-a1mini')), 'version of the requested');
+select public.approve_request(:f1, 'a1', true, :v1);
+select pg_temp.assert((select design_id from public.print_requests where id = :f1) = :v1, 'approved with the PETG version');
+update public.designs set enabled = false where slug = 'bookmark-a1';
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b5', false);
+select pg_temp.assert((select count(*) from public.designs where variant_of is not null) = 0, 'versions hide with their main design');
+reset role;
+
 -- shared print-time filter cases (same file as the Python and TypeScript tests)
 \set cases `cat ../tests-shared/filter_cases.json`
 select pg_temp.assert(

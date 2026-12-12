@@ -97,6 +97,21 @@ python tools/ingest_catalog.py ./sliced --out ./catalog_out \
 Admins can also add single files from the dashboard (**Catalog → Add sliced file**); the
 browser reads the same metadata and uploads to Storage.
 
+**Or just drop files into Storage.** Put a sliced `.gcode.3mf` in the root of the `designs`
+bucket (Supabase → Storage) and the running bridge adds it to Designs within a minute, with
+print time, weight, printer model, filament and picture read from the file. A file that isn't
+sliced, or whose printer model is unknown, is skipped and noted in the audit log. Catalog designs
+whose file is gone (deleted from the bucket, or a missing `local:` file such as the demo designs)
+are switched off; switch them back on in Catalog if you need to.
+
+**Filament.** Each sliced file records the filament it was sliced for. When makers request a
+design they pick a filament (one of the design's versions, "any colour", or their own words),
+and admins see that wish on the request. To offer a design in more than one filament, slice it
+once per filament and add each file with **Catalog → ＋ Filament version** (or link a file from
+the bucket with "Version of: …"). The bridge reports what each printer has loaded (from Bambuddy
+or the printer), and the approve dialog recommends the version that matches the chosen
+printer's loaded spool. Bambuddy refuses a file whose filament isn't loaded, so pick or load accordingly.
+
 ### 5. Configure the bridge
 On a machine on the same LAN as the printers (Raspberry Pi 4/5, NUC, old laptop):
 

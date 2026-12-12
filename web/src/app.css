@@ -254,3 +254,17 @@ input[type=range] { width: 100%; min-height: var(--tap); accent-color: var(--col
 .htable tbody tr:hover, .htable tbody tr:focus-visible { background: var(--color-surface-2); }
 .mono { font-family: var(--font-mono); white-space: nowrap; }
 pre.sql { white-space: pre-wrap; word-break: break-all; font-family: var(--font-mono); font-size: var(--text-xs); background: var(--color-surface-2); color: var(--color-text); padding: var(--space-2); border-radius: var(--radius-sm); user-select: all; margin: var(--space-2) 0; }
+
+/* filament */
+.pill.fil { text-transform: none; letter-spacing: 0; }
+.pill.fil::before { width: 10px; height: 10px; }
+.fil-picks { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.fil-picks label { display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; border-radius: var(--radius-pill); border: var(--border-w) solid var(--color-border); cursor: pointer; }
+.fil-picks label:has(input:checked) { border-color: var(--color-text); box-shadow: 0 0 0 2px var(--color-accent, #FCBF15); }
+.fil-picks input { margin: 0; }
+.fil-picks .dot { width: 14px; height: 14px; border-radius: 50%; box-shadow: 0 0 0 1px var(--color-border); background: var(--dot, transparent); }
+.versions { display: grid; gap: var(--space-2); }
+.versions label { display: flex; gap: var(--space-2); align-items: center; padding: 10px; border-radius: var(--radius-md, 12px); border: var(--border-w) solid var(--color-border); cursor: pointer; }
+.versions label:has(input:checked) { border-color: var(--color-text); }
+.catalog-ctl { width: 150px; flex: none; }
+.catalog-ctl select, .catalog-ctl .btn { width: 100%; max-width: 150px; font-size: 13px; }

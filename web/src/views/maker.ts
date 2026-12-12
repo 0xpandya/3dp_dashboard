@@ -8,6 +8,8 @@ import { confirmDialog, errorMessage, sheet, toast } from "../lib/ui";
 import { fmtDuration, fmtGrams, fmtTime } from "../logic/format";
 import { isActive, MAKER_STATUS } from "../logic/status";
 import { toastUploaded, uploadForm } from "../lib/upload";
+import { filamentChooser, readFilamentWish, wireFilamentChooser } from "../lib/filament_ui";
+import { fmtWish, versionsOf } from "../logic/filament";
 
 // ------------------------------------------------------------------ join
 export function mountJoin(ctx: Ctx) {
@@ -114,7 +116,7 @@ export async function mountCatalog(ctx: Ctx) {
           <span class="grow"><b>Got your own file?</b><br><span class="small muted">G-code prints right away; .3mf, .stl or .step files are sliced by the team.</span></span>
           <button class="btn primary" data-action="upload">Upload</button></div>` : ""}
       ${designs.length
-        ? html`<div class="grid">${designs.map(designCard)}</div>`
+        ? html`<div class="grid">${designs.filter((d) => !d.variant_of).map(designCard)}</div>`
         : html`<div class="empty-state"><div class="icon">🧺</div><p>No designs are available right now.</p><p class="small">Check back in a few minutes.</p></div>`}`.value;
   };
 
@@ -131,16 +133,18 @@ export async function mountCatalog(ctx: Ctx) {
         <div><b>${fmtGrams(d.filament_grams)}</b><span>filament</span></div>
         <div><b>${d.printer_model}</b><span>printer</span></div>
       </div>
+      ${blocked ? "" : filamentChooser(versionsOf(d, designs))}
       ${blocked ? html`<p class="error">${blocked}</p>` : ""}
       <button class="btn primary big block" data-request ${raw(blocked ? "disabled" : "")}>Request print</button>
       <button class="btn ghost block" data-close style="margin-top:var(--space-2)">Back</button>`);
     dlg.querySelector("[data-close]")!.addEventListener("click", () => dlg.close());
+    wireFilamentChooser(dlg);
     dlg.querySelector<HTMLButtonElement>("[data-request]")!.addEventListener("click", async (e) => {
       const btn = e.currentTarget as HTMLButtonElement;
       btn.disabled = true;
       btn.textContent = "Sending…";
       try {
-        await ctx.api.requestPrint(d.id);
+        await ctx.api.requestPrint(d.id, readFilamentWish(dlg));
         dlg.close();
         toast("Request sent! 🎉");
         ctx.go("#/my");
@@ -193,6 +197,7 @@ export async function mountMyPrint(ctx: Ctx) {
         <div class="icon" aria-hidden="true">${st.icon}</div>
         <h1>${st.label}</h1>
         <p><b>${current.design?.name ?? "Your design"}</b>${current.printer_id ? ` · ${current.printer_id.toUpperCase()}` : ""}</p>
+        ${current.filament_wish ? html`<p class="small">🧵 You asked for: ${fmtWish(current.filament_wish)}</p>` : ""}
         <p>${current.reason && !isActive(current.status) ? current.reason : st.text}</p>
         ${current.design?.needs_slicing && isActive(current.status) ? html`<p class="small">📐 Your file is waiting for the team to slice it.</p>` : ""}
         ${current.status === "printing" ? html`

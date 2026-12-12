@@ -54,7 +54,10 @@ const MODEL_NAMES: [RegExp, string][] = [
   [/\bp2s\b/i, "P2S"], [/\bh2d\b/i, "H2D"], [/\ba1\b/i, "A1"],
 ];
 
-export interface GcodeInfo { printer_model: string | null; print_seconds: number | null; filament_grams: number | null }
+export interface GcodeInfo {
+  printer_model: string | null; print_seconds: number | null; filament_grams: number | null;
+  filament_type: string | null; filament_color: string | null;
+}
 
 /**
  * Read print time, filament and printer model from the comment header/footer that
@@ -75,9 +78,14 @@ export function parseGcodeHeader(text: string): GcodeInfo {
     const sum = grams.split(",").map(Number).filter((n) => !Number.isNaN(n)).reduce((a, b) => a + b, 0);
     gramsN = sum > 0 ? Math.round(sum * 100) / 100 : null;
   }
+  // Bambu Studio / Orca: "; filament_type = PLA;PETG" and "; filament_colour = #DDC8F2;#000000"
+  const ftype = line(/^;\s*filament_type\s*=\s*([^\n]+)/mi)?.split(";")[0]?.trim() || null;
+  const fcolor = line(/^;\s*filament_colou?r\s*=\s*([^\n]+)/mi)?.split(";")[0]?.trim() ?? "";
   return {
     print_seconds: time ? parseDuration(time) : null,
     filament_grams: gramsN,
     printer_model: model ? (MODEL_NAMES.find(([re]) => re.test(model))?.[1] ?? null) : null,
+    filament_type: ftype ? ftype.slice(0, 40) : null,
+    filament_color: /^#[0-9a-f]{6}/i.test(fcolor) ? fcolor.slice(0, 7).toUpperCase() : null,
   };
 }

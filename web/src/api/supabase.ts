@@ -72,8 +72,8 @@ export class SupabaseApi implements Api {
     return check(await this.sb.from("designs").select("*").eq("source", "catalog").order("sort_order").order("name")) as Design[];
   }
 
-  async requestPrint(designId: number): Promise<PrintRequest> {
-    return check(await this.sb.rpc("request_print", { p_design_id: designId })) as PrintRequest;
+  async requestPrint(designId: number, filament?: string | null): Promise<PrintRequest> {
+    return check(await this.sb.rpc("request_print", { p_design_id: designId, p_filament: filament ?? null })) as PrintRequest;
   }
 
   async cancelMyRequest(id: number) {
@@ -113,6 +113,7 @@ export class SupabaseApi implements Api {
     return check(await this.sb.rpc("request_upload_print", {
       p_path: path, p_name: u.name, p_printer_model: u.printer_model, p_print_seconds: u.print_seconds,
       p_filament_grams: u.filament_grams, p_plate: u.plate, p_sha256: u.sha256, p_sliced: u.sliced,
+      p_filament: u.filament ?? null, p_filament_type: u.filament_type ?? null, p_filament_color: u.filament_color ?? null,
     })) as PrintRequest;
   }
 
@@ -136,8 +137,9 @@ export class SupabaseApi implements Api {
     return check(await this.sb.from("bridge_status").select("*").eq("id", 1).maybeSingle()) as BridgeStatus | null;
   }
 
-  async approve(id: number, printerId: string, plateConfirmed: boolean) {
-    check(await this.sb.rpc("approve_request", { p_request_id: id, p_printer_id: printerId, p_plate_confirmed: plateConfirmed }));
+  async approve(id: number, printerId: string, plateConfirmed: boolean, designId?: number | null) {
+    check(await this.sb.rpc("approve_request", { p_request_id: id, p_printer_id: printerId, p_plate_confirmed: plateConfirmed,
+      p_design_id: designId ?? null }));
   }
   async reject(id: number, reason: string) {
     check(await this.sb.rpc("reject_request", { p_request_id: id, p_reason: reason }));
@@ -169,7 +171,8 @@ export class SupabaseApi implements Api {
     check(await this.sb.from("designs").upsert({
       slug: d.slug, name: d.name, printer_model: d.printer_model, print_seconds: d.print_seconds,
       filament_grams: d.filament_grams, plate: d.plate, file_path: `storage:${filePath}`, file_sha256: d.sha256,
-      thumbnail_url,
+      thumbnail_url, filament_type: d.filament_type ?? null, filament_color: d.filament_color ?? null,
+      variant_of: d.variant_of ?? null,
     }, { onConflict: "slug" }));
   }
 

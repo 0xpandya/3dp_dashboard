@@ -37,18 +37,21 @@ describe("G-code header", () => {
 ; HEADER_BLOCK_END
 G28
 ; printer_model = Bambu Lab A1 mini
+; filament_colour = #ddc8f2;#000000
+; filament_type = PLA;PETG
 `;
-    expect(parseGcodeHeader(g)).toEqual({ print_seconds: 47 * 60 + 32, filament_grams: 7.12, printer_model: "A1 mini" });
+    expect(parseGcodeHeader(g)).toEqual({ print_seconds: 47 * 60 + 32, filament_grams: 7.12, printer_model: "A1 mini",
+      filament_type: "PLA", filament_color: "#DDC8F2" });
   });
   it("reads OrcaSlicer footers", () => {
     const g = `G1 X1\n; filament used [g] = 3.50, 1.25\n; estimated printing time (normal mode) = 1h 2m 3s\n; printer_model = Bambu Lab P1S\n`;
-    expect(parseGcodeHeader(g)).toEqual({ print_seconds: 3723, filament_grams: 4.75, printer_model: "P1S" });
+    expect(parseGcodeHeader(g)).toMatchObject({ print_seconds: 3723, filament_grams: 4.75, printer_model: "P1S" });
   });
   it("tells A1 from A1 mini", () => {
     expect(parseGcodeHeader("; printer_model = Bambu Lab A1\n").printer_model).toBe("A1");
   });
   it("returns nulls when nothing is there", () => {
-    expect(parseGcodeHeader("G28\nG1 X0\n")).toEqual({ print_seconds: null, filament_grams: null, printer_model: null });
+    expect(parseGcodeHeader("G28\nG1 X0\n")).toEqual({ print_seconds: null, filament_grams: null, printer_model: null, filament_type: null, filament_color: null });
     expect(parseDuration("1d 1s")).toBe(86401);
   });
 });

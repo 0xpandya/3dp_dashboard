@@ -46,6 +46,7 @@ from typing import Any, Optional
 from . import __version__
 from .auto_print import evaluate as evaluate_auto_print
 from .bambu_lan import BambuLanPrinter
+from . import catalog_sync
 from .bambuddy import BambuddyApi, BambuddyPrinter, check_connection
 from .config import PrinterConfig, Settings, load_settings
 from .mock_printer import MockPrinter
@@ -62,6 +63,8 @@ AUTO_PRINT_EVERY_S = 60      # evaluate auto-print at most this often per printe
 NOTIFY_DEDUPE_S = 600        # don't repeat the same warning more often than this
 BAMBUDDY_CHECK_EVERY_S = 60  # refresh the Bambuddy connection test / printer list this often
 BAMBUDDY_STUCK_S = 180       # tell admins when Bambuddy holds a started job this long
+CATALOG_SETTLE_S = 120      # leave files younger than this alone
+CATALOG_SYNC_S = 60          # look for new / removed files in the designs bucket this often
 
 
 def file_ext(file_path: str) -> str:
@@ -129,6 +132,9 @@ class Bridge:
         self._plate_flag_seen: dict[str, bool] = {}
         self._last_request_id: Optional[int] = None
         self._last_heartbeat = 0.0
+        self._last_catalog_sync = -1e9
+        self._catalog_skipped: dict[str, str] = {}    # bucket file -> etag/size we couldn't add
+        self._catalog_disabled: set[int] = set()       # designs switched off this run (file missing)
         self.realtime: Optional[RealtimeListener] = None
 
     # ------------------------------------------------------------------ setup
@@ -198,7 +204,95 @@ class Bridge:
         await self.camera_tasks(printers)
         await self.auto_print_tasks(printers, settings)
         await self.notify_new_requests()
+        await self.sync_catalog()
         await self.heartbeat()
+
+    # ------------------------------------------------------------------ catalog <- designs bucket
+    async def sync_catalog(self, force: bool = False) -> None:
+        """Add sliced files dropped into the designs bucket; switch off designs whose file is gone."""
+        t = time.monotonic()
+        if not force and t - self._last_catalog_sync < CATALOG_SYNC_S:
+            return
+        self._last_catalog_sync = t
+        try:
+            objects = [o for o in await self.db.list_files("designs") if o.get("id")]
+            designs = await self.db.select("designs", "select=id,slug,file_path,source,enabled,printer_model")
+        except SupabaseError as e:
+            log.warning("catalog sync skipped: %s", e)
+            return
+        in_bucket = {o["name"] for o in objects}
+        used = {d["file_path"][len("storage:"):] for d in designs if d["file_path"].startswith("storage:")}
+        slugs = {d["slug"] for d in designs}
+
+        for o in objects:
+            name = o["name"]
+            if name in used or not name.lower().endswith(catalog_sync.SLICED_EXT):
+                continue
+            created = parse_ts(o.get("created_at"))
+            if created and (datetime.now(timezone.utc) - created).total_seconds() < CATALOG_SETTLE_S:
+                continue      # just uploaded: the Catalog page may still be adding it itself
+            meta = o.get("metadata") or {}
+            stamp = f"{meta.get('eTag')}:{meta.get('size')}"
+            if self._catalog_skipped.get(name) == stamp:
+                continue
+            try:
+                data = await self.db.download("designs", name)
+            except SupabaseError as e:
+                log.warning("catalog: can't download %s: %s", name, e)
+                continue
+            info = catalog_sync.read_sliced(data, name)
+            if info.problems:
+                self._catalog_skipped[name] = stamp
+                why = "; ".join(info.problems)
+                log.warning("catalog: %s not added: %s", name, why)
+                await self.audit("catalog.file_skipped", f"storage:{name}", {"reason": why})
+                await self.notify_once(f"catalog:{name}", "File not added to Designs", f"{name}: {why}")
+                continue
+            base = catalog_sync.slugify(catalog_sync.pretty_name(name))
+            slug = catalog_sync.unique_slug(base, slugs)
+            slugs.add(slug)
+            thumb_url = None
+            webp = catalog_sync.to_webp(info.thumbnail_png) if info.thumbnail_png else None
+            if webp:
+                try:
+                    await self.db.upload("thumbnails", f"{slug}.webp", webp, content_type="image/webp")
+                    thumb_url = self.db.public_url("thumbnails", f"{slug}.webp")
+                except SupabaseError as e:
+                    log.warning("catalog: thumbnail upload for %s failed: %s", name, e)
+            row = {"slug": slug, "name": catalog_sync.pretty_name(name), "file_path": f"storage:{name}",
+                   "file_sha256": catalog_sync.sha256(data), "thumbnail_url": thumb_url,
+                   "print_seconds": info.print_seconds, "filament_grams": info.filament_grams,
+                   "printer_model": info.printer_model, "plate": info.plate, "source": "catalog", "enabled": True,
+                   "filament_type": info.filament_type, "filament_color": info.filament_color}
+            try:
+                await self.db.insert("designs", row)
+            except SupabaseError as e:
+                log.warning("catalog: couldn't add %s: %s", name, e)
+                continue
+            self._catalog_skipped.pop(name, None)
+            log.info("catalog: added %s as %r (%s)", name, row["name"], info.printer_model)
+            await self.audit("catalog.file_added", f"storage:{name}",
+                             {"slug": slug, "printer_model": info.printer_model})
+
+        for d in designs:
+            if d.get("source") != "catalog" or not d.get("enabled") or d["id"] in self._catalog_disabled:
+                continue
+            fp = d["file_path"]
+            if fp.startswith("storage:"):
+                gone = "/" not in fp[len("storage:"):] and fp[len("storage:"):] not in in_bucket
+            elif fp.startswith("local:"):
+                try:
+                    gone = not self.resolve_file(d).exists() and not self.mock_for(d.get("printer_model"))
+                except PrinterError:
+                    gone = True
+            else:
+                gone = False
+            if not gone:
+                continue
+            self._catalog_disabled.add(d["id"])
+            await self.db.update("designs", f"id=eq.{d['id']}&enabled=eq.true", {"enabled": False})
+            log.info("catalog: switched off %s, its file %s is missing", d["slug"], fp)
+            await self.audit("catalog.file_missing", f"design:{d['id']}", {"file_path": fp})
 
     # ------------------------------------------------------------------ 0. backend
     async def bambuddy_key(self) -> Optional[str]:
@@ -345,7 +439,15 @@ class Bridge:
         return False
 
     async def update_printer(self, pid: str, values: dict[str, Any]) -> None:
-        await self.db.update("printers", f"id=eq.{pid}", values)
+        try:
+            await self.db.update("printers", f"id=eq.{pid}", values)
+        except SupabaseError as e:
+            # database not upgraded yet (schema.sql): keep pushing everything else
+            if "loaded_filaments" not in values or "loaded_filaments" not in str(e):
+                raise
+            log.warning("printers.loaded_filaments missing: run supabase/schema.sql to show loaded filament")
+            await self.db.update("printers", f"id=eq.{pid}",
+                                 {k: v for k, v in values.items() if k != "loaded_filaments"})
 
     # ------------------------------------------------------------------ 1. status push
     async def push_printer_status(self, printers: dict[str, dict], active: list[dict]) -> None:
@@ -361,10 +463,11 @@ class Bridge:
                 "remaining_seconds": st.remaining_seconds, "nozzle_temp": st.nozzle_temp,
                 "bed_temp": st.bed_temp, "hms_errors": st.hms_errors,
                 "current_request_id": current.get(pid),
+                "loaded_filaments": st.loaded_filaments,
             }
             t = time.monotonic()
-            changed_state = {k: values[k] for k in ("status", "gcode_state", "current_request_id")} != {
-                k: self._last_pushed.get(pid, {}).get(k) for k in ("status", "gcode_state", "current_request_id")}
+            keys = ("status", "gcode_state", "current_request_id", "loaded_filaments")
+            changed_state = {k: values[k] for k in keys} != {k: self._last_pushed.get(pid, {}).get(k) for k in keys}
             if changed_state or t - self._last_push.get(pid, 0) >= self.s.progress_interval_s:
                 await self.update_printer(pid, {**values, "last_seen": now_iso() if st.connected else
                                                 printers[pid].get("last_seen")})
