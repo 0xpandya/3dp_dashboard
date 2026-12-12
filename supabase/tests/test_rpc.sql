@@ -80,8 +80,10 @@ select pg_temp.expect_error(format('select public.approve_request(%s, %L, true)'
 select public.reject_request(:r2, 'Out of filament');
 select pg_temp.assert((select reason from public.print_requests where id = :r2) = 'Out of filament', 'reject reason saved');
 reset role;
--- bridge (service role / superuser) moves r1 to printing, then admin asks to stop
+-- bridge (service role, like on Supabase) moves r1 to printing, then admin asks to stop
+set role service_role;
 update public.print_requests set status = 'printing' where id = :r1;
+reset role;
 select pg_temp.expect_error(format('update public.print_requests set status = %L where id = %s', 'pending', :r1), 'Invalid request status');
 set role authenticated;
 select public.stop_request(:r1, 'Spaghetti');
