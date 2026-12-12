@@ -3,7 +3,7 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Api, Table } from "./api";
 import type {
-  AuditEntry, BambuddyStatus, BridgeStatus, Design, EventSettings, HistoryRow, KeyInfo, NetworkStatus, NewDesign, NewPrinter,
+  AuditEntry, BambuddyStatus, BridgeStatus, Design, DesignFile, EventSettings, HistoryRow, KeyInfo, NetworkStatus, NewDesign, NewPrinter,
   PrintRequest, Printer, PrivateSettings, QueueEstimate, RequestStatus, Session, UploadRequest,
 } from "../types";
 import { storageName } from "../logic/printfile";
@@ -174,6 +174,61 @@ export class SupabaseApi implements Api {
       thumbnail_url, filament_type: d.filament_type ?? null, filament_color: d.filament_color ?? null,
       variant_of: d.variant_of ?? null,
     }, { onConflict: "slug" }));
+  }
+
+  /** Remove catalog files (root of the designs bucket) that no design uses any more. */
+  private async removeUnusedFiles(paths: string[], thumbs: string[]) {
+    const roots = paths.filter((p) => p.startsWith("storage:") && !p.slice(8).includes("/")).map((p) => p.slice(8));
+    if (roots.length) {
+      const still = check(await this.sb.from("designs").select("file_path").in("file_path", roots.map((r) => `storage:${r}`))) as { file_path: string }[];
+      const gone = roots.filter((r) => !still.some((x) => x.file_path === `storage:${r}`));
+      if (gone.length) await this.sb.storage.from("designs").remove(gone);
+    }
+    if (thumbs.length) await this.sb.storage.from("thumbnails").remove(thumbs);
+  }
+
+  async deleteDesign(id: number) {
+    const rows = check(await this.sb.from("designs").select("id, slug, file_path, thumbnail_url, variant_of")
+      .or(`id.eq.${id},variant_of.eq.${id}`)) as Design[];
+    const res = await this.sb.from("designs").delete().eq("id", id);
+    if (res.error) {
+      if (/foreign key|23503/i.test(res.error.message)) {
+        throw new Error("Makers have requested this design (or one of its versions), so it stays in the history. Switch it off instead.");
+      }
+      throw new Error(res.error.message);
+    }
+    const thumbs = rows.filter((r) => r.thumbnail_url?.includes("/thumbnails/")).map((r) => r.thumbnail_url!.split("/thumbnails/")[1].split("?")[0]);
+    await this.removeUnusedFiles(rows.map((r) => r.file_path), thumbs);
+  }
+
+  async replaceDesignFile(id: number, f: DesignFile) {
+    const d = check(await this.sb.from("designs").select("*").eq("id", id).single()) as Design;
+    const path = `${d.slug}-${Date.now().toString(36)}.gcode.3mf`;
+    check(await this.sb.storage.from("designs").upload(path, f.file, { contentType: "application/octet-stream" }));
+    const patch: Partial<Design> & { file_sha256: string } = {
+      file_path: `storage:${path}`, file_sha256: f.sha256, plate: f.plate,
+      print_seconds: f.print_seconds, filament_grams: f.filament_grams,
+      filament_type: f.filament_type, filament_color: f.filament_color,
+      ...(f.printer_model ? { printer_model: f.printer_model } : {}),
+    };
+    if (f.thumbnail) patch.thumbnail_url = await this.putThumbnail(d.slug, f.thumbnail);
+    const upd = await this.sb.from("designs").update(patch).eq("id", id);
+    if (upd.error) { await this.sb.storage.from("designs").remove([path]); throw new Error(upd.error.message); }
+    await this.removeUnusedFiles([d.file_path], []);
+  }
+
+  private async putThumbnail(slug: string, image: Blob): Promise<string> {
+    const ext = image.type === "image/png" ? "png" : image.type === "image/jpeg" ? "jpg" : "webp";
+    const path = `${slug}.${ext}`;
+    check(await this.sb.storage.from("thumbnails").upload(path, image, { upsert: true, contentType: image.type || "image/webp" }));
+    // cache-buster: the public URL stays the same when the picture changes
+    return `${this.sb.storage.from("thumbnails").getPublicUrl(path).data.publicUrl}?v=${Date.now().toString(36)}`;
+  }
+
+  async setDesignThumbnail(id: number, image: Blob) {
+    const d = check(await this.sb.from("designs").select("slug").eq("id", id).single()) as { slug: string };
+    const url = await this.putThumbnail(d.slug, image);
+    check(await this.sb.from("designs").update({ thumbnail_url: url }).eq("id", id));
   }
 
   async updateSettings(patch: Partial<EventSettings>) {

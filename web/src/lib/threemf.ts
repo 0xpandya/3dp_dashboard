@@ -158,7 +158,7 @@ export async function readThreeMf(file: File): Promise<ThreeMfInfo> {
     filament_type: filament.type, filament_color: filament.color };
 }
 
-async function toWebp(png: Blob, max: number): Promise<Blob> {
+export async function toWebp(png: Blob, max: number): Promise<Blob> {
   const bmp = await createImageBitmap(png);
   const scale = Math.min(1, max / Math.max(bmp.width, bmp.height));
   const c = document.createElement("canvas");

@@ -162,6 +162,19 @@ export interface UploadRequest {
   filament_color?: string | null;
 }
 
+/** A new sliced file for an existing design (Catalog → Edit → Replace file). */
+export interface DesignFile {
+  file: File;
+  sha256: string;
+  plate: number;
+  print_seconds: number | null;
+  filament_grams: number | null;
+  printer_model: string | null;
+  filament_type: string | null;
+  filament_color: string | null;
+  thumbnail: Blob | null;
+}
+
 export type NewPrinter = Pick<Printer, "id" | "name" | "model"> & Partial<Printer>;
 
 export interface NetworkStatus { trusted: boolean; label: string | null }

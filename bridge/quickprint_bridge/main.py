@@ -531,6 +531,10 @@ class Bridge:
             raise PrinterError(f"design file not found on the bridge: {path}")
         if design.get("file_sha256"):
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
+            if digest != design["file_sha256"] and fp.startswith("storage:"):
+                # the cached copy is stale (the file was replaced in Storage): fetch it again
+                path.write_bytes(await self.db.download("designs", fp[len("storage:"):]))
+                digest = hashlib.sha256(path.read_bytes()).hexdigest()
             if digest != design["file_sha256"]:
                 raise PrinterError("file checksum does not match the catalog (re-run ingest)")
         return path

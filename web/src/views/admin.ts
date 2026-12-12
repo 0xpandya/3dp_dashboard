@@ -2,14 +2,12 @@
 // Everything updates in realtime (Supabase Realtime, or the demo simulation).
 import type { Ctx } from "../main";
 import type { BridgeStatus, Design, EventSettings, PrintRequest, Printer, Roi } from "../types";
-import { assetUrl, debounce, esc, html, onAction, raw } from "../lib/dom";
+import { assetUrl, debounce, html, onAction, raw } from "../lib/dom";
 import { confirmDialog, errorMessage, filamentPill, sheet, toast } from "../lib/ui";
 import { fmtWish, parseWish, recommend, versionsOf } from "../logic/filament";
 import { ding, unlockSound } from "../lib/sound";
 import { fmtAgo, fmtDuration, fmtGrams, fmtTemp, fmtTime } from "../logic/format";
-import { designVisibility, TIME_PRESETS } from "../logic/filter";
 import { ADMIN_STATUS_TONE, bridgeOnline, printerLabel, printerTone } from "../logic/status";
-import { prettyName, readThreeMf, slugify } from "../lib/threemf";
 import { ipInNetworks, normaliseNetwork } from "../logic/net";
 import { toastUploaded, uploadForm } from "../lib/upload";
 
@@ -465,169 +463,6 @@ export async function mountPrinters(ctx: Ctx) {
     ctx.main.removeEventListener("pointermove", onMove);
     ctx.main.removeEventListener("pointerup", onUp);
   };
-}
-
-// ------------------------------------------------------------------ catalog
-export async function mountAdminCatalog(ctx: Ctx) {
-  ctx.main.innerHTML = `<div class="skel line"></div>`;
-  let designs: Design[] = [];
-  let settings: EventSettings;
-  let models: string[] = [];
-
-  const load = async () => {
-    const printers = await ctx.api.listPrinters();
-    models = [...new Set(printers.map((p) => p.model))];
-    [designs, settings] = await Promise.all([ctx.api.listDesigns(), ctx.api.getSettings()]);
-    render();
-  };
-
-  const maxMin = () => (settings.max_print_seconds == null ? 241 : Math.round(settings.max_print_seconds / 60));
-  const render = () => {
-    // main designs, each followed by its filament versions
-    const mains = designs.filter((d) => !d.variant_of || !designs.some((m) => m.id === d.variant_of));
-    const ordered = mains.flatMap((m) => [m, ...designs.filter((v) => v.variant_of === m.id)]);
-    const vis = ordered.map((d) => [d, designVisibility(designs.find((m) => m.id === d.variant_of) ?? d, settings)] as const);
-    const shown = vis.filter(([d, v]) => v === "visible" && !d.variant_of && d.enabled).length;
-    const max = maxMin();
-    ctx.main.innerHTML = html`
-      <section class="card stack">
-        <h2>Print-time filter</h2>
-        <div class="presets" role="group" aria-label="Presets">${TIME_PRESETS.map((p) => html`
-          <button class="btn sm ghost" data-action="preset" data-max="${p.max ?? ""}" aria-pressed="${settings.max_print_seconds === p.max && settings.min_print_seconds == null}">${p.label}</button>`)}</div>
-        <label class="field">Maximum print time: <b id="maxlabel">${max > 240 ? "no limit" : fmtDuration(max * 60)}</b>
-          <input type="range" min="5" max="241" step="5" value="${max}" data-range="max" aria-label="Maximum print time in minutes"></label>
-        <label class="field">Minimum print time: <b id="minlabel">${settings.min_print_seconds ? fmtDuration(settings.min_print_seconds) : "none"}</b>
-          <input type="range" min="0" max="120" step="5" value="${Math.round((settings.min_print_seconds ?? 0) / 60)}" data-range="min" aria-label="Minimum print time in minutes"></label>
-        <p class="small muted">${shown} of ${mains.length} designs visible to makers. Changes apply instantly.</p>
-      </section>
-      <h2 class="section-title">Designs <span class="spacer"></span>
-        <label class="btn primary sm">＋ Add sliced file<input type="file" accept=".3mf" data-upload hidden multiple></label></h2>
-      <p class="small muted">Sliced .gcode.3mf files you put in the Supabase <b>designs</b> storage bucket show up here within a minute
-        (the bridge reads them). Add a filament version when the same design is sliced for another filament: makers pick a filament,
-        and you pick the version that matches the printer when you approve.</p>
-      <div class="card">${vis.length ? vis.map(([d, v]) => html`
-        <div class="list-row ${v !== "visible" || !d.enabled ? "dim" : ""}" ${raw(d.variant_of ? 'style="padding-left:var(--space-6, 32px)"' : "")}>
-          ${d.thumbnail_url ? html`<img src="${assetUrl(d.thumbnail_url)}" alt="" loading="lazy">` : html`<img alt="">`}
-          <div class="grow"><b>${d.variant_of ? "↳ " : ""}${d.name}</b> ${d.filament_type || d.filament_color ? filamentPill(d.filament_type, d.filament_color) : html`<span class="small muted">filament unknown</span>`}<br>
-            <span class="small muted">${d.printer_model} · ${fmtDuration(d.print_seconds)} · ${fmtGrams(d.filament_grams)}</span><br>
-            ${v === "hidden-by-filter" ? html`<span class="pill warn">hidden by time filter</span>` : v === "force-hidden" ? html`<span class="pill danger">always hidden</span>` : v === "disabled" ? html`<span class="pill idle">disabled</span>` : d.force_visible ? html`<span class="pill ok">always shown</span>` : ""}
-          </div>
-          <div class="stack catalog-ctl">
-            <label class="check small"><input type="checkbox" data-toggle="${d.id}" ${raw(d.enabled ? "checked" : "")}> Enabled</label>
-            ${d.variant_of ? "" : html`<select data-override="${d.id}" aria-label="Override for ${esc(d.name)}">
-              <option value="" ${raw(d.force_visible == null ? "selected" : "")}>Follow filter</option>
-              <option value="true" ${raw(d.force_visible === true ? "selected" : "")}>Always show</option>
-              <option value="false" ${raw(d.force_visible === false ? "selected" : "")}>Always hide</option>
-            </select>`}
-            ${designs.some((x) => x.variant_of === d.id) ? "" : html`<select data-variant="${d.id}" aria-label="Filament version of">
-              <option value="">Its own design</option>
-              ${mains.filter((m) => m.id !== d.id && m.printer_model === d.printer_model).map((m) => html`<option value="${m.id}" ${raw(d.variant_of === m.id ? "selected" : "")}>Version of: ${m.name}</option>`)}
-            </select>`}
-            ${d.variant_of ? "" : html`<label class="btn ghost sm">＋ Filament version<input type="file" accept=".3mf" data-addversion="${d.id}" hidden></label>`}
-          </div>
-        </div>`) : html`<div class="empty-state"><div class="icon">📦</div><p>No designs yet. Add a sliced .gcode.3mf file.</p></div>`}</div>`.value;
-  };
-
-  const saveFilter = debounce((patch: Partial<EventSettings>) => void wrap(() => ctx.api.updateSettings(patch)), 400);
-  const onInput = (e: Event) => {
-    const t = e.target as HTMLInputElement;
-    if (t.dataset.range === "max") {
-      const v = Number(t.value);
-      ctx.main.querySelector("#maxlabel")!.textContent = v > 240 ? "no limit" : fmtDuration(v * 60);
-      settings.max_print_seconds = v > 240 ? null : v * 60;
-      saveFilter({ max_print_seconds: settings.max_print_seconds, min_print_seconds: settings.min_print_seconds });
-    } else if (t.dataset.range === "min") {
-      const v = Number(t.value);
-      ctx.main.querySelector("#minlabel")!.textContent = v ? fmtDuration(v * 60) : "none";
-      settings.min_print_seconds = v ? v * 60 : null;
-      if (settings.max_print_seconds != null && settings.min_print_seconds != null && settings.min_print_seconds > settings.max_print_seconds) {
-        settings.max_print_seconds = settings.min_print_seconds;
-      }
-      saveFilter({ max_print_seconds: settings.max_print_seconds, min_print_seconds: settings.min_print_seconds });
-    }
-  };
-  const onChange = async (e: Event) => {
-    const t = e.target as HTMLInputElement & HTMLSelectElement;
-    if (t.dataset.toggle) await wrap(() => ctx.api.updateDesign(Number(t.dataset.toggle), { enabled: t.checked }));
-    else if (t.dataset.override !== undefined) {
-      const v = t.value === "" ? null : t.value === "true";
-      await wrap(() => ctx.api.updateDesign(Number(t.dataset.override), { force_visible: v }));
-    } else if (t.dataset.variant !== undefined) {
-      await wrap(() => ctx.api.updateDesign(Number(t.dataset.variant), { variant_of: t.value ? Number(t.value) : null }),
-        t.value ? "Linked as a filament version" : "Now its own design");
-      void load();
-    } else if (t.dataset.addversion !== undefined && t.files?.length) {
-      await uploadDialog(t.files[0], designs.find((d) => d.id === Number(t.dataset.addversion)));
-      t.value = "";
-    } else if (t.dataset.upload !== undefined && t.files?.length) {
-      for (const f of [...t.files]) await uploadDialog(f);
-      t.value = "";
-    }
-    if (t.dataset.range) void load();
-  };
-
-  const uploadDialog = async (file: File, main?: Design) => {
-    let info;
-    try { info = await readThreeMf(file); } catch (e) { return toast(`${file.name}: ${errorMessage(e)}`, "error", 6000); }
-    if (main && info.printer_model && info.printer_model !== main.printer_model) {
-      return toast(`${file.name} is sliced for ${info.printer_model}; ${main.name} is for ${main.printer_model}.`, "error", 6000);
-    }
-    const thumbUrl = info.thumbnail ? URL.createObjectURL(info.thumbnail) : "";
-    await new Promise<void>((resolve) => {
-      const d = sheet(html`<form class="stack">
-        <h2>${main ? html`Filament version of ${main.name}` : "Add design"}</h2>
-        <p>${info!.filament_type || info!.filament_color ? html`Sliced for ${filamentPill(info!.filament_type, info!.filament_color)}` : html`<span class="small error">⚠ The file doesn't say which filament it's for.</span>`}</p>
-        ${thumbUrl ? html`<div class="thumb-lg"><img src="${thumbUrl}" alt=""></div>` : ""}
-        ${info!.warnings.map((w) => html`<p class="small error">⚠ ${w}</p>`)}
-        <label class="field">Name <input type="text" name="name" value="${main?.name ?? prettyName(file.name)}" maxlength="80" required></label>
-        <label class="field">Printer model <select name="model" required>
-          ${[...new Set([...(info!.printer_model ? [info!.printer_model] : []), ...models])].map((m) => html`<option ${raw(m === info!.printer_model ? "selected" : "")}>${m}</option>`)}
-        </select></label>
-        <div class="row">
-          <label class="field grow">Print time (min) <input type="number" name="mins" min="0" value="${info!.print_seconds != null ? Math.round(info!.print_seconds / 60) : ""}"></label>
-          <label class="field grow">Filament (g) <input type="number" name="grams" min="0" step="0.1" value="${info!.filament_grams ?? ""}"></label>
-        </div>
-        <p class="small muted">The file is uploaded to Supabase Storage; the bridge downloads it when the job starts.</p>
-        <div class="row"><button type="button" class="btn ghost" data-cancel>Cancel</button><span class="spacer"></span><button class="btn primary">Add to catalog</button></div>
-      </form>`);
-      d.addEventListener("close", () => { URL.revokeObjectURL(thumbUrl); resolve(); });
-      d.querySelector("[data-cancel]")!.addEventListener("click", () => d.close());
-      d.querySelector("form")!.addEventListener("submit", async (e) => {
-        e.preventDefault();
-        const f = new FormData(e.target as HTMLFormElement);
-        const name = String(f.get("name")).trim();
-        const mins = f.get("mins") === "" ? null : Number(f.get("mins"));
-        try {
-          let slug = slugify(main ? `${main.slug}-${info!.filament_type ?? "v"}-${(info!.filament_color ?? "").slice(1)}` : file.name);
-          for (let n = 2; main && designs.some((x) => x.slug === slug); n++) slug = slugify(`${main.slug}-${info!.filament_type ?? "v"}-${n}`);
-          await ctx.api.createDesign({
-            slug, name, printer_model: String(f.get("model")),
-            filament_type: info!.filament_type, filament_color: info!.filament_color, variant_of: main?.id ?? null,
-            print_seconds: mins == null ? null : Math.round(mins * 60),
-            filament_grams: f.get("grams") === "" ? null : Number(f.get("grams")),
-            plate: info!.plate, file, thumbnail: info!.thumbnail, sha256: info!.sha256,
-          });
-          toast(`${name} added`);
-          d.close();
-        } catch (ex) { toast(errorMessage(ex), "error", 6000); }
-      });
-    });
-    void load();
-  };
-
-  const off = onAction(ctx.main, {
-    preset: (el) => {
-      const max = el.dataset.max ? Number(el.dataset.max) : null;
-      void wrap(() => ctx.api.updateSettings({ max_print_seconds: max, min_print_seconds: null }), "Filter updated").then(load);
-    },
-  });
-  ctx.main.addEventListener("input", onInput);
-  ctx.main.addEventListener("change", onChange);
-  const unsub = ctx.api.subscribe(["designs", "settings"], debounce(() => {
-    if (!(document.activeElement as HTMLInputElement)?.dataset?.range) void load();
-  }, 500));
-  await load();
-  return () => { off(); unsub(); ctx.main.removeEventListener("input", onInput); ctx.main.removeEventListener("change", onChange); };
 }
 
 // ------------------------------------------------------------------ settings

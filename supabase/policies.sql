@@ -170,6 +170,9 @@ begin
     drop policy if exists "qp thumbnails admin update" on storage.objects;
     drop policy if exists "qp designs admin write"     on storage.objects;
     drop policy if exists "qp designs admin read"      on storage.objects;
+    drop policy if exists "qp designs admin update"    on storage.objects;
+    drop policy if exists "qp designs admin delete"    on storage.objects;
+    drop policy if exists "qp thumbnails admin delete" on storage.objects;
     drop policy if exists "qp snapshots admin read"    on storage.objects;
     drop policy if exists "qp uploads own write"       on storage.objects;
     drop policy if exists "qp uploads own read"        on storage.objects;
@@ -182,6 +185,13 @@ begin
       for insert to authenticated with check (bucket_id = 'designs' and public.is_admin());
     create policy "qp designs admin read" on storage.objects
       for select to authenticated using (bucket_id = 'designs' and public.is_admin());
+    -- Catalog editor: replace (upsert) and delete catalog files and pictures
+    create policy "qp designs admin update" on storage.objects
+      for update to authenticated using (bucket_id = 'designs' and public.is_admin());
+    create policy "qp designs admin delete" on storage.objects
+      for delete to authenticated using (bucket_id = 'designs' and public.is_admin());
+    create policy "qp thumbnails admin delete" on storage.objects
+      for delete to authenticated using (bucket_id = 'thumbnails' and public.is_admin());
     create policy "qp snapshots admin read" on storage.objects
       for select to authenticated using (bucket_id = 'snapshots' and public.is_admin());
     -- own-file uploads: only into your own folder, only file types we can print or slice

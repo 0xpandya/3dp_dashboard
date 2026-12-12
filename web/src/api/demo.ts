@@ -12,7 +12,7 @@ import { passesTimeFilter } from "../logic/filter";
 import { canTransition, isActive } from "../logic/status";
 import { ipInNetworks } from "../logic/net";
 import type {
-  AuditEntry, LoadedFilament, BambuddyStatus, BridgeStatus, Design, EventSettings, HistoryRow, KeyInfo, NetworkStatus, NewDesign, NewPrinter,
+  AuditEntry, LoadedFilament, BambuddyStatus, BridgeStatus, Design, DesignFile, EventSettings, HistoryRow, KeyInfo, NetworkStatus, NewDesign, NewPrinter,
   PlateCheck, PrintRequest, Printer, PrivateSettings, QueueEstimate, RequestStatus, Session, UploadRequest,
 } from "../types";
 import { uploadKind } from "../logic/printfile";
@@ -462,6 +462,38 @@ export class DemoApi implements Api {
       if (patch.event_code && patch.event_code !== s.priv.event_code) s.profiles.forEach((p) => { if (p.role === "maker") p.joined = false; });
       Object.assign(s.priv, patch);
       this.audit(s, "settings_private.update", "settings_private:1", { ...patch, event_code: patch.event_code ? "***" : undefined });
+    });
+  }
+
+  async deleteDesign(id: number) {
+    this.mutate((s) => {
+      this.requireAdmin(s);
+      const ids = s.designs.filter((d) => d.id === id || d.variant_of === id).map((d) => d.id);
+      if (s.requests.some((r) => ids.includes(r.design_id)) || s.pastHistory.some((h) => ids.includes(h.design_id))) {
+        fail("Makers have requested this design (or one of its versions), so it stays in the history. Switch it off instead.");
+      }
+      s.designs = s.designs.filter((d) => !ids.includes(d.id));
+      this.audit(s, "designs.delete", `designs:${id}`, { ids });
+    });
+  }
+  async replaceDesignFile(id: number, f: DesignFile) {
+    const thumb = f.thumbnail ? await blobToDataUrl(f.thumbnail) : null;
+    this.mutate((s) => {
+      this.requireAdmin(s);
+      const d = s.designs.find((x) => x.id === id) ?? fail("Design not found");
+      Object.assign(d, {
+        file_path: `storage:${d.slug}-${Date.now().toString(36)}.gcode.3mf`, plate: f.plate, print_seconds: f.print_seconds,
+        filament_grams: f.filament_grams, filament_type: f.filament_type, filament_color: f.filament_color,
+        ...(f.printer_model ? { printer_model: f.printer_model } : {}), ...(thumb ? { thumbnail_url: thumb } : {}),
+      });
+      this.audit(s, "designs.file_replaced", `designs:${id}`, { file: f.file.name });
+    });
+  }
+  async setDesignThumbnail(id: number, image: Blob) {
+    const thumb = await blobToDataUrl(image);
+    this.mutate((s) => {
+      this.requireAdmin(s);
+      (s.designs.find((x) => x.id === id) ?? fail("Design not found")).thumbnail_url = thumb;
     });
   }
 
