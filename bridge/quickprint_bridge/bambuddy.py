@@ -212,6 +212,14 @@ class BambuddyPrinter(PrinterClient):
             return self._item.get("waiting_reason") or None
         return None
 
+    @property
+    def failure_reason(self) -> Optional[str]:
+        """Bambuddy's own explanation when it fails or skips our queue item."""
+        if self._item and (self._item.get("status") or "").lower() in QUEUE_DEAD:
+            msg = (self._item.get("error_message") or self._item.get("waiting_reason") or "").strip()
+            return msg or None
+        return None
+
     # ---------------------------------------------------------------- state
     @property
     def state(self) -> PrinterState:

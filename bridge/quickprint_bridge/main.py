@@ -544,7 +544,10 @@ class Bridge:
                                          "Collect it and clear the plate.", tags="white_check_mark")
         elif gs == "FAILED" or st.hms_errors or st.print_error:
             reason = "Printer reported an error"
-            if st.hms_errors:
+            bb_reason = client.failure_reason if isinstance(client, BambuddyPrinter) else None
+            if bb_reason:
+                reason = f"Bambuddy: {bb_reason}"
+            elif st.hms_errors:
                 reason += f" (HMS {', '.join(str(h.get('code', h)) for h in st.hms_errors[:3])})"
             elif st.print_error:
                 reason += f" (code {st.print_error})"
