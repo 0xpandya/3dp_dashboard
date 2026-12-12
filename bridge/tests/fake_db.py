@@ -24,7 +24,7 @@ class FakeDB:
     def __init__(self):
         self.tables: dict[str, list[dict]] = {k: [] for k in (
             "settings", "settings_private", "printers", "designs", "print_requests", "audit_log",
-            "bridge_status", "profiles")}
+            "bridge_status", "profiles", "bridge_secrets", "bambuddy_status")}
         self.storage: dict[str, bytes] = {}
         self._ids = itertools.count(1)
 

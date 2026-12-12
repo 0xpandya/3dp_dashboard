@@ -21,6 +21,8 @@ alter table public.print_requests  enable row level security;
 alter table public.audit_log       enable row level security;
 alter table public.bridge_status   enable row level security;
 alter table public.join_attempts   enable row level security;
+alter table public.bridge_secrets  enable row level security;
+alter table public.bambuddy_status enable row level security;
 
 -- Start from a clean slate so this file can be re-run.
 do $$
@@ -52,7 +54,8 @@ create policy "admins delete printers" on public.printers
 
 -- designs ----------------------------------------------------------------
 create policy "makers read visible designs, admins read all" on public.designs
-  for select to authenticated using (public.is_admin() or public.design_is_visible(designs));
+  for select to authenticated
+  using (public.is_admin() or public.design_is_visible(designs) or uploaded_by = auth.uid());
 create policy "admins insert designs" on public.designs
   for insert to authenticated with check (public.is_admin());
 create policy "admins update designs" on public.designs
@@ -86,7 +89,12 @@ create policy "admins read audit log" on public.audit_log
 create policy "signed-in users read bridge status" on public.bridge_status
   for select to authenticated using (true);
 
--- join_attempts: no policies (only SECURITY DEFINER functions touch it)
+-- bambuddy_status (what the bridge saw on the Bambuddy server) ------------------
+create policy "admins read bambuddy status" on public.bambuddy_status
+  for select to authenticated using (public.is_admin());
+
+-- join_attempts, bridge_secrets: no policies (only SECURITY DEFINER functions and
+-- the bridge's service role touch them)
 
 -- Table privileges ---------------------------------------------------------------
 -- Newer Supabase projects don't grant table access to the API roles automatically.
@@ -99,6 +107,9 @@ grant all on all tables in schema public to service_role;
 grant usage, select on all sequences in schema public to authenticated, service_role;
 -- join_attempts is only touched by SECURITY DEFINER functions
 revoke all on public.join_attempts from authenticated;
+-- the Bambuddy API key: never readable through the API, set via admin_set_bambuddy_key()
+revoke all on public.bridge_secrets from authenticated;
+revoke insert, update, delete on public.bambuddy_status from authenticated;
 
 -- Function execute rights -----------------------------------------------------
 revoke execute on all functions in schema public from public, anon;
@@ -106,6 +117,11 @@ grant execute on function
   public.is_admin(),
   public.join_event(text, text, text),
   public.request_print(bigint),
+  public.request_upload_print(text, text, text, int, real, int, text, boolean),
+  public.upload_file_kind(text),
+  public.admin_attach_sliced_file(bigint, text, text, int, real, int, text),
+  public.admin_set_bambuddy_key(text),
+  public.admin_bambuddy_key_info(),
   public.cancel_my_request(bigint),
   public.my_queue_estimate(),
   public.approve_request(bigint, text, boolean),
@@ -131,7 +147,9 @@ grant select on public.print_history to authenticated;
 -- =============================================================================
 -- Storage buckets
 --   thumbnails : public read (catalog images), admins write
---   designs    : private; admins upload sliced files, bridge downloads (service role)
+--   designs    : private; admins upload sliced files, bridge downloads (service role).
+--                Signed-in users may also upload their own files under
+--                uploads/<their user id>/ (request_upload_print checks the rest).
 --   snapshots  : private; bridge uploads camera snapshots, admins read
 -- =============================================================================
 do $$
@@ -149,6 +167,8 @@ begin
     drop policy if exists "qp designs admin write"     on storage.objects;
     drop policy if exists "qp designs admin read"      on storage.objects;
     drop policy if exists "qp snapshots admin read"    on storage.objects;
+    drop policy if exists "qp uploads own write"       on storage.objects;
+    drop policy if exists "qp uploads own read"        on storage.objects;
 
     create policy "qp thumbnails admin write" on storage.objects
       for insert to authenticated with check (bucket_id = 'thumbnails' and public.is_admin());
@@ -160,5 +180,20 @@ begin
       for select to authenticated using (bucket_id = 'designs' and public.is_admin());
     create policy "qp snapshots admin read" on storage.objects
       for select to authenticated using (bucket_id = 'snapshots' and public.is_admin());
+    -- own-file uploads: only into your own folder, only file types we can print or slice
+    create policy "qp uploads own write" on storage.objects
+      for insert to authenticated with check (
+        bucket_id = 'designs'
+        and (storage.foldername(name))[1] = 'uploads'
+        and (storage.foldername(name))[2] = auth.uid()::text
+        and public.upload_file_kind(name) is not null
+        and (public.is_admin() or (
+          (select uploads_enabled from public.settings where id = 1)
+          and exists (select 1 from public.profiles where id = auth.uid() and joined_at is not null))));
+    create policy "qp uploads own read" on storage.objects
+      for select to authenticated using (
+        bucket_id = 'designs'
+        and (storage.foldername(name))[1] = 'uploads'
+        and (storage.foldername(name))[2] = auth.uid()::text);
   end if;
 end $$;

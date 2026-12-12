@@ -3,9 +3,13 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import type { Api, Table } from "./api";
 import type {
-  AuditEntry, BridgeStatus, Design, EventSettings, HistoryRow, NetworkStatus, NewDesign, PrintRequest, Printer, PrivateSettings,
-  QueueEstimate, RequestStatus, Session,
+  AuditEntry, BambuddyStatus, BridgeStatus, Design, EventSettings, HistoryRow, KeyInfo, NetworkStatus, NewDesign, NewPrinter,
+  PrintRequest, Printer, PrivateSettings, QueueEstimate, RequestStatus, Session, UploadRequest,
 } from "../types";
+import { storageName } from "../logic/printfile";
+
+const PRIVATE_COLS = "event_code, ntfy_topic, ntfy_server, trusted_networks, trusted_network_label, print_backend, bambuddy_url, bambuddy_check_requested_at";
+const rand = () => crypto.getRandomValues(new Uint32Array(2)).reduce((a, n) => a + n.toString(36), "");
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function check(res: { data: any; error: { message: string } | null }): any {
@@ -65,7 +69,7 @@ export class SupabaseApi implements Api {
   }
 
   async listDesigns(): Promise<Design[]> {
-    return check(await this.sb.from("designs").select("*").order("sort_order").order("name")) as Design[];
+    return check(await this.sb.from("designs").select("*").eq("source", "catalog").order("sort_order").order("name")) as Design[];
   }
 
   async requestPrint(designId: number): Promise<PrintRequest> {
@@ -93,6 +97,23 @@ export class SupabaseApi implements Api {
 
   async listPrinters(): Promise<Printer[]> {
     return check(await this.sb.from("printers").select("*").eq("enabled", true).order("sort_order")) as Printer[];
+  }
+
+  /** Uploads to the private 'designs' bucket under uploads/<my user id>/. */
+  private async putUpload(file: File): Promise<string> {
+    const { data: s } = await this.sb.auth.getSession();
+    if (!s.session) throw new Error("Not signed in");
+    const path = `uploads/${s.session.user.id}/${storageName(file.name, rand())}`;
+    check(await this.sb.storage.from("designs").upload(path, file, { upsert: false, contentType: "application/octet-stream" }));
+    return path;
+  }
+
+  async uploadAndRequest(u: UploadRequest): Promise<PrintRequest> {
+    const path = await this.putUpload(u.file);
+    return check(await this.sb.rpc("request_upload_print", {
+      p_path: path, p_name: u.name, p_printer_model: u.printer_model, p_print_seconds: u.print_seconds,
+      p_filament_grams: u.filament_grams, p_plate: u.plate, p_sha256: u.sha256, p_sliced: u.sliced,
+    })) as PrintRequest;
   }
 
   // ---------------------------------------------------------------- admin
@@ -156,7 +177,7 @@ export class SupabaseApi implements Api {
     check(await this.sb.from("settings").update(patch).eq("id", 1));
   }
   async getPrivateSettings(): Promise<PrivateSettings> {
-    return check(await this.sb.from("settings_private").select("event_code, ntfy_topic, ntfy_server, trusted_networks, trusted_network_label").eq("id", 1).single()) as PrivateSettings;
+    return check(await this.sb.from("settings_private").select(PRIVATE_COLS).eq("id", 1).single()) as PrivateSettings;
   }
   async updatePrivateSettings(patch: Partial<PrivateSettings>) {
     check(await this.sb.from("settings_private").update(patch).eq("id", 1));
@@ -184,6 +205,37 @@ export class SupabaseApi implements Api {
   }
   async adminCurrentIp() {
     return check(await this.sb.rpc("admin_current_ip")) as string | null;
+  }
+  async fileUrl(design: Design) {
+    if (!design.file_path.startsWith("storage:")) return null;
+    const { data, error } = await this.sb.storage.from("designs")
+      .createSignedUrl(design.file_path.slice(8), 600, { download: design.original_name || true });
+    return error ? null : data.signedUrl;
+  }
+  async attachSlicedFile(requestId: number, u: UploadRequest) {
+    const path = await this.putUpload(u.file);
+    check(await this.sb.rpc("admin_attach_sliced_file", {
+      p_request_id: requestId, p_path: path, p_printer_model: u.printer_model, p_print_seconds: u.print_seconds,
+      p_filament_grams: u.filament_grams, p_plate: u.plate, p_sha256: u.sha256,
+    }));
+  }
+  async listAllPrinters(): Promise<Printer[]> {
+    return check(await this.sb.from("printers").select("*").order("sort_order").order("id")) as Printer[];
+  }
+  async createPrinter(p: NewPrinter) {
+    check(await this.sb.from("printers").insert(p));
+  }
+  async deletePrinter(id: string) {
+    check(await this.sb.from("printers").delete().eq("id", id));
+  }
+  async getBambuddyStatus() {
+    return check(await this.sb.from("bambuddy_status").select("*").eq("id", 1).maybeSingle()) as BambuddyStatus | null;
+  }
+  async getBambuddyKeyInfo() {
+    return check(await this.sb.rpc("admin_bambuddy_key_info")) as KeyInfo;
+  }
+  async setBambuddyKey(key: string | null) {
+    check(await this.sb.rpc("admin_set_bambuddy_key", { p_key: key }));
   }
   async purgeMakerData() {
     return check(await this.sb.rpc("purge_maker_data")) as Record<string, number>;

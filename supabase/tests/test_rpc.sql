@@ -135,6 +135,69 @@ select pg_temp.assert((select count(*) from public.print_history) = 0, 'maker se
 select set_config('request.headers', '', false);
 reset role;
 
+-- ---------------------------------------------------------------- own-file uploads
+reset role;
+insert into auth.users (id, is_anonymous) values ('00000000-0000-0000-0000-0000000000b4', true);
+update public.settings set paused = false, request_cooldown_seconds = 0;
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b4', false);
+select public.join_event('NEWCODE1', 'Upa');
+select pg_temp.expect_error($$select public.request_upload_print('uploads/someone-else/x.gcode.3mf', 'x', 'P1S')$$, 'Invalid upload path');
+select pg_temp.expect_error($$select public.request_upload_print('uploads/00000000-0000-0000-0000-0000000000b4/x.exe', 'x', 'P1S')$$, 'Upload a');
+select pg_temp.expect_error($$select public.request_upload_print('uploads/00000000-0000-0000-0000-0000000000b4/x.gcode', 'x', 'X1C')$$, 'No X1C printer');
+select (public.request_upload_print('uploads/00000000-0000-0000-0000-0000000000b4/abc-robot.stl', 'Robot.stl', 'A1 mini', 1200, 8.5)).id as u1 \gset
+select pg_temp.assert((select needs_slicing and source = 'upload' and name = 'Robot' from public.designs d
+  join public.print_requests r on r.design_id = d.id where r.id = :u1), 'stl upload needs slicing, named Robot');
+select pg_temp.assert((select count(*) from public.designs where source = 'upload') = 1, 'uploader reads own upload design');
+select pg_temp.assert(not public.design_is_visible(d), 'uploads never show in the catalog') from public.designs d where source = 'upload';
+select pg_temp.assert((public.my_queue_estimate() ->> 'position')::int >= 1, 'upload gets a queue estimate');
+select pg_temp.expect_error($$select public.admin_set_bambuddy_key('bb_x')$$, 'Admins only');
+select pg_temp.expect_error($$select * from public.bridge_secrets$$, 'permission');
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b3', false);
+select pg_temp.assert((select count(*) from public.designs where source = 'upload') = 0, 'other makers cannot see the upload');
+-- uploads switched off
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000a', false);
+update public.settings set uploads_enabled = false;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b3', false);
+select pg_temp.expect_error($$select public.request_upload_print('uploads/00000000-0000-0000-0000-0000000000b3/a.gcode', 'a', 'P1S')$$, 'turned off');
+
+-- admin: can't approve until sliced, attaches a sliced file, then approves
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000a', false);
+update public.settings set uploads_enabled = true;
+reset role;
+update public.printers set needs_plate_clear = false, status = 'idle';
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000a', false);
+select pg_temp.expect_error(format('select public.approve_request(%s, %L, true)', :u1, 'a1mini'), 'needs slicing');
+select pg_temp.expect_error(format('select public.admin_attach_sliced_file(%s, %L, %L)', :u1, 'uploads/00000000-0000-0000-0000-00000000000a/r.stl', 'A1 mini'), 'sliced');
+select public.admin_attach_sliced_file(:u1, 'uploads/00000000-0000-0000-0000-00000000000a/r.gcode.3mf', 'A1 mini', 1500, null, 1, 'abc');
+select pg_temp.assert((select not needs_slicing and print_seconds = 1500 and file_path = 'storage:uploads/00000000-0000-0000-0000-00000000000a/r.gcode.3mf'
+  from public.designs d join public.print_requests r on r.design_id = d.id where r.id = :u1), 'sliced file attached');
+select public.approve_request(:u1, 'a1mini', true);
+-- admins print their own sliced file without the event code or limits
+select (public.request_upload_print('uploads/00000000-0000-0000-0000-00000000000a/team.gcode', 'team.gcode', 'P1S')).id as u2 \gset
+select pg_temp.assert((select not needs_slicing from public.designs d join public.print_requests r on r.design_id = d.id where r.id = :u2), 'gcode is ready to print');
+-- a .3mf the browser found G-code in counts as sliced
+select (public.request_upload_print('uploads/00000000-0000-0000-0000-00000000000a/plate.3mf', 'plate.3mf', 'P1S', null, null, 2, null, true)).id as u3 \gset
+select pg_temp.assert((select not needs_slicing and plate = 2 from public.designs d join public.print_requests r on r.design_id = d.id where r.id = :u3), 'sliced 3mf ok');
+select pg_temp.assert((select count(*) from public.designs where source = 'catalog') = 8, 'catalog unchanged');
+
+-- Bambuddy key: write-only
+select pg_temp.assert(not (public.admin_bambuddy_key_info() ->> 'set')::boolean, 'no key yet');
+select public.admin_set_bambuddy_key('bb_secret_1234');
+select pg_temp.assert(public.admin_bambuddy_key_info() ->> 'hint' = '…1234', 'key hint only');
+select pg_temp.expect_error($$select bambuddy_api_key from public.bridge_secrets$$, 'permission');
+select pg_temp.assert((select count(*) from public.audit_log where action = 'bambuddy.key_set' and details::text not like '%secret%') = 1, 'key set audited without the key');
+update public.settings_private set print_backend = 'bambuddy', bambuddy_url = 'http://192.168.1.20:8000';
+select pg_temp.expect_error($$update public.settings_private set bambuddy_url = 'ftp://x'$$, 'check');
+select pg_temp.expect_error($$update public.settings_private set print_backend = 'cloud'$$, 'check');
+update public.printers set bambuddy_printer_id = 3 where id = 'p1s';
+select pg_temp.assert((select count(*) from public.bambuddy_status) = 1, 'admin reads bambuddy status');
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b4', false);
+select pg_temp.assert((select count(*) from public.bambuddy_status) = 0, 'makers cannot read bambuddy status');
+reset role;
+select pg_temp.assert((select bambuddy_api_key from public.bridge_secrets) = 'bb_secret_1234', 'bridge (service role) reads the key');
+
 -- shared print-time filter cases (same file as the Python and TypeScript tests)
 \set cases `cat ../tests-shared/filter_cases.json`
 select pg_temp.assert(

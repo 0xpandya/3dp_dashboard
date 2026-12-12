@@ -12,9 +12,10 @@ import { passesTimeFilter } from "../logic/filter";
 import { canTransition, isActive } from "../logic/status";
 import { ipInNetworks } from "../logic/net";
 import type {
-  AuditEntry, BridgeStatus, Design, EventSettings, HistoryRow, NetworkStatus, NewDesign, PlateCheck, PrintRequest, Printer,
-  PrivateSettings, QueueEstimate, RequestStatus, Session,
+  AuditEntry, BambuddyStatus, BridgeStatus, Design, EventSettings, HistoryRow, KeyInfo, NetworkStatus, NewDesign, NewPrinter,
+  PlateCheck, PrintRequest, Printer, PrivateSettings, QueueEstimate, RequestStatus, Session, UploadRequest,
 } from "../types";
+import { uploadKind } from "../logic/printfile";
 
 const KEY = "qp_demo_v1";
 const SPEED = 60;
@@ -35,6 +36,8 @@ interface DemoState {
   profiles: Profile[];
   /** finished prints from "earlier in the event", so the dashboard has something to show */
   pastHistory: HistoryRow[];
+  bambuddy: BambuddyStatus;
+  bambuddyKey: string | null;
 }
 
 // Deterministic fake history: ~60 finished prints over the last 7 days.
@@ -96,8 +99,14 @@ function seed(): DemoState {
       event_name: "Quick Print (demo)", min_print_seconds: null, max_print_seconds: null, per_maker_limit: 1,
       request_cooldown_seconds: 5, max_pending_total: 50, paused: false,
       paused_message: "Requests are paused for a moment. Please check back soon!", auto_print_global: false,
+      uploads_enabled: true, upload_max_mb: 50,
     },
-    priv: { event_code: DEMO_EVENT_CODE, ntfy_topic: null, ntfy_server: "https://ntfy.sh", trusted_networks: [], trusted_network_label: "venue Wi-Fi" },
+    priv: {
+      event_code: DEMO_EVENT_CODE, ntfy_topic: null, ntfy_server: "https://ntfy.sh", trusted_networks: [], trusted_network_label: "venue Wi-Fi",
+      print_backend: "lan", bambuddy_url: null, bambuddy_check_requested_at: null,
+    },
+    bambuddy: { checked_at: null, ok: false, error: null, printers: [] },
+    bambuddyKey: null,
     printers: [p("a1", "A1", "A1", false, 1), p("a1mini", "A1 mini", "A1 mini", false, 2), p("p1s", "P1S", "P1S", true, 3)],
     designs: [
       d(1, "keychain-tag-a1mini", "Name tag keychain", 1260, 4.2, "A1 mini", "keychain"),
@@ -144,6 +153,12 @@ export class DemoApi implements Api {
     s.priv.trusted_networks ??= [];
     s.priv.trusted_network_label ??= "venue Wi-Fi";
     if (!s.pastHistory?.length) s.pastHistory = seedHistory(s.designs);
+    s.settings.uploads_enabled ??= true;
+    s.settings.upload_max_mb ??= 50;
+    s.priv.print_backend ??= "lan";
+    s.priv.bambuddy_url ??= null;
+    s.bambuddy ??= { checked_at: null, ok: false, error: null, printers: [] };
+    s.bambuddyKey ??= null;
     return s;
   }
   private save(s: DemoState, notify = true) {
@@ -168,7 +183,7 @@ export class DemoApi implements Api {
     return { ...r, design: s.designs.find((d) => d.id === r.design_id) ?? null };
   }
   private visible(s: DemoState, d: Design) {
-    return d.enabled && passesTimeFilter(d.print_seconds, d.force_visible, s.settings.min_print_seconds, s.settings.max_print_seconds);
+    return d.enabled && (d.source ?? "catalog") === "catalog" && passesTimeFilter(d.print_seconds, d.force_visible, s.settings.min_print_seconds, s.settings.max_print_seconds);
   }
   private setStatus(r: PrintRequest, to: RequestStatus, extra: Partial<PrintRequest> = {}) {
     if (!canTransition(r.status, to)) fail(`Invalid request status change ${r.status} -> ${to}`);
@@ -223,7 +238,7 @@ export class DemoApi implements Api {
   async listDesigns() {
     const s = this.load();
     const admin = this.me(s)?.role === "admin";
-    return s.designs.filter((d) => admin || this.visible(s, d)).sort((a, b) => a.sort_order - b.sort_order);
+    return s.designs.filter((d) => (d.source ?? "catalog") === "catalog" && (admin || this.visible(s, d))).sort((a, b) => a.sort_order - b.sort_order);
   }
 
   async requestPrint(designId: number) {
@@ -238,6 +253,36 @@ export class DemoApi implements Api {
       if (active >= s.settings.per_maker_limit) fail(`You already have ${active} active request(s). Wait until it is done.`);
       const last = mine.map((r) => Date.parse(r.created_at)).sort().pop();
       if (last && Date.now() - last < s.settings.request_cooldown_seconds * 1000) fail("Please wait a few seconds before requesting again");
+      const r: PrintRequest = {
+        id: ++s.seq, maker_id: me.id, maker_name: me.display_name, design_id: d.id, printer_id: null, status: "pending",
+        created_at: now(), approved_at: null, approved_via: null, started_at: null, finished_at: null, progress: 0,
+        remaining_seconds: null, reason: null, control_requested: null,
+      };
+      s.requests.push(r);
+      return r;
+    });
+  }
+
+  async uploadAndRequest(u: UploadRequest) {
+    return this.mutate((s) => {
+      const me = this.me(s) ?? fail("Not signed in");
+      const admin = me.role === "admin";
+      if (!admin) {
+        if (!me.joined) fail("Please enter the event code again");
+        if (s.settings.paused) fail(s.settings.paused_message || "Requests are paused");
+        if (!s.settings.uploads_enabled) fail("Uploading your own files is turned off right now");
+        const active = s.requests.filter((r) => r.maker_id === me.id && isActive(r.status)).length;
+        if (active >= s.settings.per_maker_limit) fail(`You already have ${active} active request(s). Wait until it is done.`);
+      }
+      const kind = uploadKind(u.file.name) ?? fail("Upload a .gcode, .gcode.3mf, .3mf, .stl, .obj or .step file");
+      if (!s.printers.some((p) => p.enabled && p.model === u.printer_model)) fail(`No ${u.printer_model} printer here.`);
+      const d: Design = {
+        id: ++s.seq, slug: `upload-${s.seq}`, name: u.name.slice(0, 80), description: null, file_path: `demo-upload:${u.file.name}`,
+        thumbnail_url: null, print_seconds: u.print_seconds ?? 1200, filament_grams: u.filament_grams, printer_model: u.printer_model,
+        plate: u.plate, enabled: true, force_visible: null, sort_order: 0, source: "upload", uploaded_by: me.id,
+        original_name: u.file.name, needs_slicing: kind === "model" && !u.sliced,
+      };
+      s.designs.push(d);
       const r: PrintRequest = {
         id: ++s.seq, maker_id: me.id, maker_name: me.display_name, design_id: d.id, printer_id: null, status: "pending",
         created_at: now(), approved_at: null, approved_via: null, started_at: null, finished_at: null, progress: 0,
@@ -293,6 +338,7 @@ export class DemoApi implements Api {
       if (!["pending", "queued"].includes(r.status)) fail(`Request is already ${r.status}`);
       const p = s.printers.find((x) => x.id === printerId) ?? fail("Printer not available");
       const d = s.designs.find((x) => x.id === r.design_id)!;
+      if (d.needs_slicing) fail("This file still needs slicing: attach a sliced file first");
       if (p.model !== d.printer_model) fail(`This design is sliced for ${d.printer_model}, not ${p.model}`);
       if (s.requests.some((x) => x.printer_id === p.id && ["approved", "printing"].includes(x.status)) || ["printing", "paused"].includes(p.status))
         fail(`${p.name} is busy`);
@@ -391,6 +437,55 @@ export class DemoApi implements Api {
     });
   }
 
+  async fileUrl() { return null; }   // demo uploads keep no file contents
+  async attachSlicedFile(requestId: number, u: UploadRequest) {
+    this.mutate((s) => {
+      this.requireAdmin(s);
+      const r = s.requests.find((x) => x.id === requestId) ?? fail("Request not found");
+      const d = s.designs.find((x) => x.id === r.design_id)!;
+      Object.assign(d, { needs_slicing: false, printer_model: u.printer_model, print_seconds: u.print_seconds ?? d.print_seconds, plate: u.plate,
+        file_path: `demo-upload:${u.file.name}` });
+      this.audit(s, "request.attach_sliced", `request:${r.id}`, { file: u.file.name });
+    });
+  }
+  async listAllPrinters() { const s = this.load(); this.requireAdmin(s); return [...s.printers].sort((a, b) => a.sort_order - b.sort_order); }
+  async createPrinter(p: NewPrinter) {
+    this.mutate((s) => {
+      this.requireAdmin(s);
+      if (!/^[a-z0-9_-]{1,32}$/.test(p.id)) fail("Printer id: lowercase letters, digits, - or _ (max 32)");
+      if (s.printers.some((x) => x.id === p.id)) fail(`A printer called ${p.id} already exists`);
+      s.printers.push({
+        sort_order: s.printers.length + 1, enabled: true, camera_available: false, auto_print_supported: false, auto_print_enabled: false,
+        status: "offline", gcode_state: null, progress: null, remaining_seconds: null, nozzle_temp: null, bed_temp: null, hms_errors: [],
+        current_request_id: null, needs_plate_clear: false, last_job_outcome: null, last_seen: null, snapshot_path: null, snapshot_at: null,
+        snapshot_requested_at: null, calibrate_requested_at: null, reference_path: null, reference_at: null, plate_roi: null,
+        last_plate_check: null, bambuddy_printer_id: null, ...p, _plateObject: false, _reference: false,
+      });
+      this.audit(s, "printers.create", `printers:${p.id}`, { name: p.name, model: p.model });
+    });
+  }
+  async deletePrinter(id: string) {
+    this.mutate((s) => {
+      this.requireAdmin(s);
+      if (s.requests.some((r) => r.printer_id === id)) fail("This printer has print history: turn it off instead of deleting it");
+      s.printers = s.printers.filter((p) => p.id !== id);
+      this.audit(s, "printers.delete", `printers:${id}`);
+    });
+  }
+  async getBambuddyStatus() { const s = this.load(); this.requireAdmin(s); return s.bambuddy; }
+  async getBambuddyKeyInfo(): Promise<KeyInfo> {
+    const s = this.load(); this.requireAdmin(s);
+    return { set: !!s.bambuddyKey, hint: s.bambuddyKey ? `…${s.bambuddyKey.slice(-4)}` : null, updated_at: null };
+  }
+  async setBambuddyKey(key: string | null) {
+    this.mutate((s) => {
+      this.requireAdmin(s);
+      s.bambuddyKey = key?.trim() || null;
+      s.priv.bambuddy_check_requested_at = now();
+      this.audit(s, s.bambuddyKey ? "bambuddy.key_set" : "bambuddy.key_cleared", "settings_private:1");
+    });
+  }
+
   async snapshotUrl(path: string | null): Promise<string | null> {
     if (!path) return null;
     const s = this.load();
@@ -462,6 +557,18 @@ export class DemoApi implements Api {
     const s = this.load();
     let changed = false;
     s.bridge.last_seen = now();
+    const want = s.priv.print_backend === "bambuddy";
+    if (want && (s.priv.bambuddy_check_requested_at ?? "") > (s.bambuddy.checked_at ?? "")) {
+      s.bambuddy = !s.priv.bambuddy_url ? { checked_at: now(), ok: false, error: "Set the Bambuddy address first.", printers: [] }
+        : !s.bambuddyKey ? { checked_at: now(), ok: false, error: "No Bambuddy API key set. Add one in Configuration.", printers: [] }
+        : { checked_at: now(), ok: true, error: null, printers: [
+          { id: 1, name: "A1 (Bambuddy)", model: "A1", serial: "03900A0000", connected: true, state: "IDLE" },
+          { id: 2, name: "A1 mini (Bambuddy)", model: "A1 mini", serial: "0300AA0000", connected: true, state: "IDLE" },
+          { id: 3, name: "P1S (Bambuddy)", model: "P1S", serial: "01P00A0000", connected: true, state: "IDLE" },
+        ] };
+      changed = true;
+    }
+    s.bridge.mode = want && s.bambuddy.ok ? (s.printers.every((p) => p.bambuddy_printer_id != null) ? "bambuddy" : "mixed") : "mock";
     for (const p of s.printers) {
       const job = s.requests.find((r) => r.printer_id === p.id && r.status === "printing");
       const heating = !!job && p.status === "printing";

@@ -27,6 +27,12 @@ export interface Design {
   enabled: boolean;
   force_visible: boolean | null;
   sort_order: number;
+  /** 'upload' = a Maker's or admin's own file (never shown in the catalog) */
+  source?: "catalog" | "upload";
+  uploaded_by?: string | null;
+  original_name?: string | null;
+  /** unsliced upload (.3mf project / .stl / .step / .obj): an admin attaches a sliced file first */
+  needs_slicing?: boolean;
 }
 
 export interface PrintRequest {
@@ -89,6 +95,8 @@ export interface Printer {
   reference_at: string | null;
   plate_roi: Roi | null;
   last_plate_check: PlateCheck | null;
+  /** Bambuddy's printer id, when the print backend is Bambuddy */
+  bambuddy_printer_id?: number | null;
 }
 
 export interface EventSettings {
@@ -101,6 +109,9 @@ export interface EventSettings {
   paused: boolean;
   paused_message: string | null;
   auto_print_global: boolean;
+  /** Makers may upload their own files */
+  uploads_enabled: boolean;
+  upload_max_mb: number;
 }
 
 export interface PrivateSettings {
@@ -110,7 +121,32 @@ export interface PrivateSettings {
   /** public IPs / CIDR ranges of the venue Wi-Fi: Makers there join without the code */
   trusted_networks: string[];
   trusted_network_label: string;
+  /** 'lan' = bridge talks to the printers; 'bambuddy' = bridge prints through a Bambuddy server */
+  print_backend: "lan" | "bambuddy";
+  bambuddy_url: string | null;
+  bambuddy_check_requested_at: string | null;
 }
+
+export interface BambuddyPrinter { id: number; name: string; model: string | null; serial: string | null; connected: boolean | null; state: string | null }
+/** What the bridge last saw on the Bambuddy server (admins only). */
+export interface BambuddyStatus { checked_at: string | null; ok: boolean; error: string | null; printers: BambuddyPrinter[] }
+/** The Bambuddy API key is write-only: admins only learn whether one is set. */
+export interface KeyInfo { set: boolean; hint: string | null; updated_at: string | null }
+
+/** An own file to print (Maker or admin), already inspected in the browser. */
+export interface UploadRequest {
+  file: File;
+  name: string;
+  printer_model: string;
+  print_seconds: number | null;
+  filament_grams: number | null;
+  plate: number;
+  sha256: string | null;
+  /** the browser found G-code inside (sliced) */
+  sliced: boolean;
+}
+
+export type NewPrinter = Pick<Printer, "id" | "name" | "model"> & Partial<Printer>;
 
 export interface NetworkStatus { trusted: boolean; label: string | null }
 

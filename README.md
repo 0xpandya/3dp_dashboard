@@ -1,15 +1,19 @@
 # Quick Print
 
-Walk-in visitors ("Makers") pick a pre-sliced design on their phone and request a print.
-Lab staff ("Admins") approve, monitor and stop prints from a realtime dashboard. A small
-Python **print bridge** on the lab LAN talks to the Bambu Lab printers (A1, A1 mini, P1S),
-and can auto-start jobs on the P1S once its camera confirms the build plate is clear.
+Walk-in visitors ("Makers") pick a pre-sliced design on their phone, or upload their own file
+(G-code, 3MF, STL, STEP), and request a print. Lab staff ("Admins") approve, monitor and stop
+prints from a realtime dashboard and change the setup on the fly in **Config**. A small Python
+**print bridge** on the lab LAN sends jobs to the Bambu Lab printers (A1, A1 mini, P1S), either
+directly in LAN mode or through a self-hosted [Bambuddy](https://github.com/maziggy/bambuddy)
+server, and can auto-start jobs on the P1S once its camera confirms the build plate is clear.
 
 ```
  phones / kiosk ──► GitHub Pages (static PWA, web/) ──► Supabase (Postgres, Auth, Realtime, Storage)
                                                               ▲
                                     lab LAN                   │ service-role key (LAN only)
  Bambu A1 / A1 mini / P1S ◄─ MQTT/FTPS/camera ─► print bridge (bridge/, Python) ──► ntfy / Telegram
+          ▲                                              │ (when Config → "Bridge → Bambuddy")
+          └──────────── Bambuddy (LAN, REST API) ◄───────┘
 ```
 
 **Try it now, no setup:** open the site with `?demo` (or leave `web/public/config.js` empty)
@@ -23,7 +27,7 @@ Event code `MAKE2026`. Open one tab as a Maker and a second tab at `#/admin/logi
 | `supabase/` | `setup.sql` (one-shot), `schema.sql`, `policies.sql`, `seed.sql`, SQL tests |
 | `bridge/` | Print bridge: Bambu LAN client, MockPrinter, auto-print, Dockerfile, systemd unit |
 | `tools/` | `ingest_catalog.py`: turns a folder of sliced `.gcode.3mf` files into catalog entries |
-| `docs/` | [Event day runbook](docs/runbook.md), [Bambu LAN notes](docs/bambu-lan.md), [notifications](docs/notifications.md), [architecture](docs/architecture.md), [15–25 min MakerWorld picks](docs/makerworld-picks.md) |
+| `docs/` | [Bambuddy + configuration](docs/bambuddy.md), [Event day runbook](docs/runbook.md), [Bambu LAN notes](docs/bambu-lan.md), [notifications](docs/notifications.md), [architecture](docs/architecture.md), [15–25 min MakerWorld picks](docs/makerworld-picks.md) |
 
 ---
 
@@ -44,8 +48,9 @@ Event code `MAKE2026`. Open one tab as a Maker and a second tab at `#/admin/logi
 **New project:** paste `supabase/setup.sql` into the **SQL Editor** and run it once. It is
 `schema.sql` + `policies.sql` + `seed.sql` in one file (regenerate with `supabase/build_setup.sh`).
 
-**Existing project (upgrading):** run `supabase/schema.sql` again (safe to re-run), then the new
-grants at the end of `policies.sql` ("Function execute rights" section onwards).
+**Existing project (upgrading):** run `supabase/schema.sql` again, then `supabase/policies.sql`
+(both are safe to re-run; policies.sql rebuilds every policy and grant). The Bambuddy / own-file
+upload release (Dec 2026) needs both: it adds tables, a storage policy and changes the designs policy.
 
 The three files, if you prefer running them in order:
 1. `supabase/schema.sql`: tables, state machine, RPCs, realtime publication
@@ -180,6 +185,15 @@ never sends a print command.
 * **History dashboard** (`#/admin/history`): every print with maker, contact, printer, who
   approved it, wait and print time; stats, per-day chart, filters and CSV export. Backed by the
   `print_history` view (admins only through RLS).
+* **Own files**: Makers tap *Upload* on the Designs page (admins: *Print a file* on Requests).
+  Files go to the private `designs` bucket under `uploads/<user id>/`, then `request_upload_print`
+  checks type, size (Config → max MB), printer model and the usual limits. `.gcode` / `.gcode.3mf`
+  print after approval; `.3mf` projects, `.stl`, `.obj` and `.step` show *needs slicing*: an admin
+  downloads the file, slices it and taps *Attach sliced file* before approving. Uploads never
+  appear in the catalog. Plain `.gcode` needs the Bambuddy backend (LAN mode prints `.gcode.3mf`).
+* **Config page** (`#/admin/config`): print backend (direct LAN or Bambuddy), Bambuddy address,
+  write-only API key, connection test, add/edit/link printers, upload switch and size limit. The
+  bridge re-reads it every few seconds. Details: [docs/bambuddy.md](docs/bambuddy.md).
 * **Privacy**: contact details are optional and stored only on the profile. **Settings → Purge
   maker data** anonymises everything after the event.
 

@@ -27,5 +27,11 @@ Enforced by a trigger in Postgres (`request_transition_allowed`), mirrored in
 * Admin-only: approve/reject/stop RPCs, designs, settings, `settings_private` (event code, ntfy topic),
   audit log, camera snapshots (storage policy).
 * Printer IPs, serials and access codes exist only in the bridge's `printers.toml` / `.env`.
+* The Bambuddy API key lives in `bridge_secrets` (RLS on, no policies, no grants to API roles):
+  admins set it through `admin_set_bambuddy_key()` and only see "set, ends in …1234"; only the
+  bridge's service role reads it. The browser never talks to Bambuddy (it's plain HTTP on the
+  LAN, which an HTTPS page couldn't call anyway); the bridge does and reports to `bambuddy_status`.
+* Own-file uploads: signed-in users may write only to `designs/uploads/<their uid>/` and only
+  printable/sliceable extensions; `request_upload_print` re-checks path, type, size and limits.
 * Double starts prevented by a partial unique index (one approved/printing job per printer) plus
   compare-and-set status updates in the bridge.

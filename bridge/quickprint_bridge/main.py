@@ -16,6 +16,14 @@ reports a change):
   8. notify admins about new requests
   9. heartbeat (bridge_status.last_seen) so the dashboard can show "bridge offline"
 
+Print backend (admin Configuration page, settings_private.print_backend):
+  * 'lan'      - printers.toml clients (Bambu LAN MQTT/FTPS, or mock)
+  * 'bambuddy' - printers linked to a Bambuddy printer go through the Bambuddy
+                 server's API (bambuddy.py); unlinked ones keep their LAN client.
+  The backend, Bambuddy URL/key and printer links are re-read every tick, so
+  admins can change them on the fly. A printer's client is only swapped while it
+  has no approved/printing job.
+
 Safety rules:
   * never retry a start automatically after an error: the job goes back to the
     admins (queued + reason + notification)
@@ -38,6 +46,7 @@ from typing import Any, Optional
 from . import __version__
 from .auto_print import evaluate as evaluate_auto_print
 from .bambu_lan import BambuLanPrinter
+from .bambuddy import BambuddyApi, BambuddyPrinter, check_connection
 from .config import PrinterConfig, Settings, load_settings
 from .mock_printer import MockPrinter
 from .notify import Notifier
@@ -51,6 +60,24 @@ log = logging.getLogger("bridge")
 START_GRACE_S = 90           # ignore stale IDLE/FINISH reports this long after sending a start
 AUTO_PRINT_EVERY_S = 60      # evaluate auto-print at most this often per printer
 NOTIFY_DEDUPE_S = 600        # don't repeat the same warning more often than this
+BAMBUDDY_CHECK_EVERY_S = 60  # refresh the Bambuddy connection test / printer list this often
+BAMBUDDY_STUCK_S = 180       # tell admins when Bambuddy holds a started job this long
+
+
+def file_ext(file_path: str) -> str:
+    """The printable extension of a design file ('.gcode.3mf', '.gcode' or '.3mf')."""
+    low = file_path.lower()
+    for ext in (".gcode.3mf", ".gcode", ".3mf"):
+        if low.endswith(ext):
+            return ext
+    return ".gcode.3mf"
+
+
+def safe_name(name: str, limit: int = 40) -> str:
+    out = "".join(c if c.isalnum() or c in "-_" else "_" for c in (name or "job")).strip("_")
+    while "__" in out:
+        out = out.replace("__", "_")
+    return out[:limit] or "job"
 
 
 def now_iso() -> str:
@@ -82,6 +109,14 @@ class Bridge:
                                              settings.public_app_url)
         self.clients: dict[str, PrinterClient] = {
             pid: make_client(cfg, settings.mock_speed) for pid, cfg in settings.printers.items()}
+        self.toml_printers: dict[str, PrinterConfig] = dict(settings.printers)
+        self.signatures: dict[str, tuple] = {pid: ("toml",) for pid in self.clients}
+        self.bambuddy: Optional[BambuddyApi] = None
+        self.bambuddy_factory = BambuddyApi      # tests swap in a fake transport
+        self._retired: list[BambuddyApi] = []
+        self._bambuddy_checked = 0.0
+        self._bambuddy_check_req: Optional[str] = None
+        self._pending_since: dict[int, float] = {}
         self.wake = asyncio.Event()
         self.stopping = False
         self._last_push: dict[str, float] = {}
@@ -135,18 +170,23 @@ class Bridge:
             await self.heartbeat(message="stopped")
             for c in self.clients.values():
                 await c.close()
+            for api in [self.bambuddy, *self._retired]:
+                if api is not None:
+                    await api.close()
             await self.notifier.close()
             await self.db.close()
 
     # ------------------------------------------------------------------ main tick
     async def tick(self) -> None:
         settings = await self.db.select_one("settings", "select=*&id=eq.1") or {}
-        private = await self.db.select_one("settings_private", "select=ntfy_topic,ntfy_server&id=eq.1") or {}
+        private = await self.db.select_one("settings_private", "select=*&id=eq.1") or {}
         self.notifier.configure(private.get("ntfy_topic"), private.get("ntfy_server"))
         printers = {p["id"]: p for p in await self.db.select("printers", "select=*")}
         active = await self.db.select(
             "print_requests",
             "select=*,design:designs(*)&status=in.(approved,printing)&order=approved_at.asc")
+
+        await self.sync_backend(private, printers, active)
 
         await self.sync_mock_plates(printers)
         await self.push_printer_status(printers, active)
@@ -159,6 +199,122 @@ class Bridge:
         await self.auto_print_tasks(printers, settings)
         await self.notify_new_requests()
         await self.heartbeat()
+
+    # ------------------------------------------------------------------ 0. backend
+    async def bambuddy_key(self) -> Optional[str]:
+        import os
+        try:
+            row = await self.db.select_one("bridge_secrets", "select=bambuddy_api_key&id=eq.1") or {}
+        except SupabaseError as e:
+            log.debug("bridge_secrets not readable: %s", e)
+            row = {}
+        return row.get("bambuddy_api_key") or os.environ.get("BAMBUDDY_API_KEY") or None
+
+    async def sync_backend(self, private: dict, printers: dict[str, dict], active: list[dict]) -> None:
+        """Apply the admin's print backend settings: (re)build Bambuddy and per-printer clients."""
+        want_bambuddy = (private.get("print_backend") == "bambuddy" and bool(private.get("bambuddy_url"))
+                         and not self.s.force_mock)
+        key = await self.bambuddy_key() if want_bambuddy else None
+        if want_bambuddy and key:
+            url = str(private["bambuddy_url"]).rstrip("/")
+            if self.bambuddy is None or (self.bambuddy.base_url, self.bambuddy.api_key) != (url, key):
+                if self.bambuddy is not None:
+                    self._retired.append(self.bambuddy)
+                self.bambuddy = self.bambuddy_factory(url, key)
+                self._bambuddy_checked = 0.0
+                log.info("print backend: Bambuddy at %s", url)
+            req = private.get("bambuddy_check_requested_at")
+            if req != self._bambuddy_check_req or time.monotonic() - self._bambuddy_checked >= BAMBUDDY_CHECK_EVERY_S:
+                self._bambuddy_check_req = req
+                await self.check_bambuddy()
+        else:
+            if self.bambuddy is not None:
+                self._retired.append(self.bambuddy)
+                self.bambuddy = None
+                log.info("print backend: LAN (printers.toml)")
+            if want_bambuddy and not key:
+                await self.write_bambuddy_status(False, "No Bambuddy API key set. Add one in Configuration.", None)
+                self._bambuddy_check_req = private.get("bambuddy_check_requested_at")
+
+        busy = {j["printer_id"] for j in active if j.get("printer_id")}
+        wanted: dict[str, tuple] = {}
+        for pid, row in printers.items():
+            bid = row.get("bambuddy_printer_id")
+            if self.bambuddy is not None and bid is not None:
+                wanted[pid] = ("bambuddy", self.bambuddy.key_fingerprint, int(bid), row.get("model"),
+                               bool(row.get("camera_available")))
+            elif pid in self.toml_printers:
+                wanted[pid] = ("toml",)
+        for pid in self.toml_printers:
+            wanted.setdefault(pid, ("toml",))   # TOML printers missing from the DB still get warned about
+        for pid in set(self.clients) | set(wanted):
+            cur, new = self.signatures.get(pid), wanted.get(pid)
+            if cur == new:
+                continue
+            if pid in busy:
+                await self.notify_once(f"swap:{pid}", f"Printer {pid}: backend change waiting",
+                                       "It switches once the current job is finished.")
+                continue
+            old = self.clients.pop(pid, None)
+            self.signatures.pop(pid, None)
+            if old is not None:
+                await old.close()
+            if new is None:
+                self.s.printers.pop(pid, None)
+                log.info("[%s] no client (not in printers.toml and not linked to Bambuddy)", pid)
+                continue
+            if new[0] == "bambuddy":
+                row = printers[pid]
+                cfg = PrinterConfig(id=pid, model=row["model"], driver="bambuddy",
+                                    camera="bambuddy" if row.get("camera_available") else "none")
+                if pid in self.toml_printers:   # keep auto-print tuning from printers.toml
+                    cfg.auto_print = self.toml_printers[pid].auto_print
+                    cfg.print_options = self.toml_printers[pid].print_options
+                client: PrinterClient = BambuddyPrinter(pid, row["model"], new[2], self.bambuddy, self.s.data_dir,
+                                                        has_camera=bool(row.get("camera_available")))
+            else:
+                cfg = self.toml_printers[pid]
+                client = make_client(cfg, self.s.mock_speed)
+            self.s.printers[pid] = cfg
+            self.clients[pid] = client
+            self.signatures[pid] = new
+            try:
+                await client.connect()
+            except PrinterError as e:
+                log.error("[%s] connect failed: %s", pid, e)
+            log.info("[%s] now using %s", pid, "Bambuddy printer %s" % new[2] if new[0] == "bambuddy" else "printers.toml")
+        self.mode = self.compute_mode()
+        # close old Bambuddy connections once no printer (still finishing a job) uses them
+        in_use = {id(c.api) for c in self.clients.values() if isinstance(c, BambuddyPrinter)}
+        for api in [a for a in self._retired if id(a) not in in_use]:
+            self._retired.remove(api)
+            await api.close()
+
+    def compute_mode(self) -> str:
+        kinds = {"bambuddy" if isinstance(c, BambuddyPrinter) else "mock" if isinstance(c, MockPrinter) else "live"
+                 for c in self.clients.values()}
+        if not kinds:
+            return "none"
+        return kinds.pop() if len(kinds) == 1 else "mixed"
+
+    async def write_bambuddy_status(self, ok: bool, error: Optional[str], printers: Optional[list]) -> None:
+        row: dict[str, Any] = {"id": 1, "checked_at": now_iso(), "ok": ok, "error": error}
+        if printers is not None:
+            row["printers"] = printers
+        try:
+            await self.db.upsert("bambuddy_status", row)
+        except SupabaseError as e:
+            log.warning("bambuddy_status update failed (run supabase/schema.sql?): %s", e)
+
+    async def check_bambuddy(self) -> None:
+        self._bambuddy_checked = time.monotonic()
+        assert self.bambuddy is not None
+        try:
+            res = await check_connection(self.bambuddy)
+            await self.write_bambuddy_status(True, None, res["printers"])
+        except PrinterError as e:
+            await self.write_bambuddy_status(False, str(e), None)
+            await self.notify_once("bambuddy:down", "⚠️ Can't reach Bambuddy", str(e), priority="high")
 
     # ------------------------------------------------------------------ helpers
     async def notify_once(self, key: str, title: str, message: str, priority: str = "default") -> None:
@@ -310,9 +466,19 @@ class Bridge:
         if problem:
             await self.requeue(job, problem)
             return
+        if design.get("needs_slicing"):
+            await self.requeue(job, "file still needs slicing: attach a sliced file")
+            return
         try:
+            ext = file_ext(str(design.get("file_path", "")))
+            if isinstance(client, BambuddyPrinter):
+                remote = f"qp_{safe_name(design.get('name') or design.get('slug'))}_{design.get('id')}{ext}"
+            elif ext == ".gcode" and not isinstance(client, MockPrinter):
+                raise PrinterError("plain .gcode files print through Bambuddy only; export a .gcode.3mf "
+                                   "(Bambu Studio: Export plate sliced file) or switch the backend to Bambuddy")
+            else:
+                remote = f"qp_{design.get('slug', 'job')}.gcode.3mf"
             path = await self.fetch_file(design)
-            remote = f"qp_{design.get('slug', 'job')}.gcode.3mf"
             await client.upload_file(path, remote)
             if isinstance(client, MockPrinter):
                 client.next_duration = design.get("print_seconds")
@@ -355,6 +521,13 @@ class Bridge:
         in_grace = time.monotonic() - started < START_GRACE_S
         gs = (st.gcode_state or "").upper()
 
+        if gs == "PREPARE" and isinstance(client, BambuddyPrinter) and client.waiting_reason:
+            since = self._pending_since.setdefault(job["id"], time.monotonic())
+            if time.monotonic() - since >= BAMBUDDY_STUCK_S:
+                await self.notify_once(f"held:{job['id']}", f"Bambuddy is holding #{job['id']}",
+                                       f"{pid}: {client.waiting_reason}. Check Bambuddy's queue.", priority="high")
+        else:
+            self._pending_since.pop(job["id"], None)
         if gs in ("RUNNING", "PREPARE", "SLICING", "PAUSE"):
             t = time.monotonic()
             if t - self._job_push.get(job["id"], 0) >= self.s.progress_interval_s:

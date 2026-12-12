@@ -10,6 +10,12 @@ import { designVisibility, TIME_PRESETS } from "../logic/filter";
 import { ADMIN_STATUS_TONE, bridgeOnline, printerLabel, printerTone } from "../logic/status";
 import { prettyName, readThreeMf, slugify } from "../lib/threemf";
 import { ipInNetworks, normaliseNetwork } from "../logic/net";
+import { toastUploaded, uploadForm } from "../lib/upload";
+
+/** Pills for a Maker's own file: "own file" + "needs slicing". */
+const uploadPills = (d?: Design | null) => d?.source === "upload"
+  ? html` <span class="pill info" title="${d.original_name ?? ""}">own file</span>${d.needs_slicing ? html` <span class="pill warn">needs slicing</span>` : ""}`
+  : "";
 
 // ------------------------------------------------------------------ shared bits
 function bridgeBanner(b: BridgeStatus | null) {
@@ -22,7 +28,8 @@ function bridgeBanner(b: BridgeStatus | null) {
 }
 
 const thumb = (d?: Design | null) =>
-  d?.thumbnail_url ? html`<img src="${assetUrl(d.thumbnail_url)}" alt="" loading="lazy">` : html`<div class="ph"></div>`;
+  d?.thumbnail_url ? html`<img src="${assetUrl(d.thumbnail_url)}" alt="" loading="lazy">`
+    : d?.source === "upload" ? html`<div class="ph" aria-hidden="true" style="display:grid;place-items:center;font-size:24px">📁</div>` : html`<div class="ph"></div>`;
 
 function wrap(fn: () => Promise<unknown>, ok?: string) {
   return fn().then(() => { if (ok) toast(ok); }).catch((e) => toast(errorMessage(e), "error", 5000));
@@ -175,17 +182,20 @@ export async function mountRequests(ctx: Ctx) {
       ${bridgeBanner(bridge)}
       <div class="row" style="margin-bottom:var(--space-3)">
         <h1 style="margin:0" class="grow">Pending ${pending.length ? html`<span class="badge" style="vertical-align:middle">${pending.length}</span>` : ""}</h1>
+        <button class="btn sm primary" data-action="admin-upload">⬆ Print a file</button>
         <button class="btn sm ghost" data-action="sound" aria-pressed="${soundOn}">${soundOn ? "🔔 Sound on" : "🔕 Sound off"}</button>
       </div>
       ${pending.length ? html`<div class="stack">${pending.map((r) => html`
         <article class="card req ${fresh.has(r.id) ? "new" : ""}">
           ${thumb(r.design)}
-          <div><b>${r.design?.name ?? "?"}</b><br>
+          <div><b>${r.design?.name ?? "?"}</b>${uploadPills(r.design)}<br>
             <span class="small">${r.maker_name} · ${fmtAgo(r.created_at)}</span><br>
-            <span class="small muted">${r.design?.printer_model} · ${fmtDuration(r.design?.print_seconds)} · ${fmtGrams(r.design?.filament_grams)}</span></div>
+            <span class="small muted">${r.design?.printer_model} · ${fmtDuration(r.design?.print_seconds)} · ${fmtGrams(r.design?.filament_grams)}${r.design?.original_name ? ` · ${r.design.original_name}` : ""}</span></div>
           <div class="actions">
+            ${r.design?.source === "upload" ? html`<button class="btn ghost sm" data-action="download" data-id="${r.id}">⬇ File</button>
+              <button class="btn ghost sm" data-action="attach" data-id="${r.id}">${r.design.needs_slicing ? "Attach sliced file" : "Replace file"}</button>` : ""}
             <button class="btn ghost big" data-action="reject" data-id="${r.id}">Reject</button>
-            <button class="btn ok big" data-action="approve" data-id="${r.id}">Approve</button>
+            ${r.design?.needs_slicing ? "" : html`<button class="btn ok big" data-action="approve" data-id="${r.id}">Approve</button>`}
           </div>
         </article>`)}</div>`
         : html`<div class="empty-state card"><div class="icon">✨</div><p>No pending requests.</p></div>`}
@@ -224,6 +234,35 @@ export async function mountRequests(ctx: Ctx) {
       render();
     },
     approve: (el) => approveDialog(ctx, find(el), printers, active),
+    "admin-upload": async () => {
+      const settings = await ctx.api.getSettings();
+      uploadForm({
+        title: "Print a file", models: [...new Set(printers.map((p) => p.model))], maxMb: settings.upload_max_mb ?? 50,
+        submit: "Add to queue", note: "Adds a request in your name. Sliced files go straight to the approve step.",
+        onSubmit: async (u) => {
+          const r = await ctx.api.uploadAndRequest(u);
+          toastUploaded(u.sliced);
+          await load();
+          const req = pending.find((x) => x.id === r.id);
+          if (req && !req.design?.needs_slicing) approveDialog(ctx, req, printers, active);
+        },
+      });
+    },
+    download: async (el) => {
+      const r = find(el);
+      const url = r.design ? await ctx.api.fileUrl(r.design).catch(() => null) : null;
+      if (!url) return toast(ctx.api.mode === "demo" ? "Files aren't stored in demo mode" : "Couldn't get a download link", "error");
+      window.open(url, "_blank", "noopener");
+    },
+    attach: (el) => {
+      const r = find(el);
+      uploadForm({
+        title: `Sliced file for ${r.design?.name ?? "request"}`, slicedOnly: true, maxMb: 500, submit: "Attach",
+        models: [...new Set([r.design?.printer_model ?? "", ...printers.map((p) => p.model)].filter(Boolean))],
+        note: "Slice the maker's file in Bambu Studio (or Bambuddy), export the plate as a sliced file, and attach it here.",
+        onSubmit: async (u) => { await ctx.api.attachSlicedFile(r.id, u); toast("Sliced file attached: ready to approve"); },
+      });
+    },
     reject: async (el) => {
       const r = find(el);
       const reason = await confirmDialog({ title: `Reject ${r.design?.name}?`, body: `For ${r.maker_name}.`, confirm: "Reject", reason: "Not possible right now" });
