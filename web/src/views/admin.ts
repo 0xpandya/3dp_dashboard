@@ -3,7 +3,7 @@
 import type { Ctx } from "../main";
 import type { BridgeStatus, Design, EventSettings, PrintRequest, Printer, Roi } from "../types";
 import { assetUrl, debounce, html, onAction, raw } from "../lib/dom";
-import { confirmDialog, errorMessage, filamentPill, sheet, toast } from "../lib/ui";
+import { confirmDialog, errorMessage, filamentPill, refresher, sheet, toast } from "../lib/ui";
 import { fmtWish, parseWish, recommend, versionsOf } from "../logic/filament";
 import { ding, unlockSound } from "../lib/sound";
 import { fmtAgo, fmtDuration, fmtGrams, fmtTemp, fmtTime } from "../logic/format";
@@ -320,8 +320,9 @@ export async function mountRequests(ctx: Ctx) {
     resume: (el) => void wrap(() => ctx.api.control(Number(el.dataset.id), "resume"), "Resume sent"),
   });
   if (localStorage.getItem("qp_sound") === "1") unlockSound();
-  const unsub = ctx.api.subscribe(["print_requests", "printers", "bridge_status"], debounce(() => void load(), 250));
-  const tick = setInterval(() => void load(), 20_000);   // refresh "x min ago" + bridge offline detection
+  const refresh = refresher(load);
+  const unsub = ctx.api.subscribe(["print_requests", "printers", "bridge_status"], debounce(refresh, 250));
+  const tick = setInterval(refresh, 20_000);   // refresh "x min ago" + bridge offline detection
   await load();
   return () => { off(); unsub(); clearInterval(tick); };
 }
@@ -393,6 +394,7 @@ export async function mountPrinters(ctx: Ctx) {
 
   const render = () => {
     ctx.main.innerHTML = html`
+      <h1 class="sr-only">Printers</h1>
       ${bridgeBanner(bridge)}
       <div class="card" style="margin-bottom:var(--space-4)">
         <label class="switch"><span><b>Auto-print (all printers)</b><br><span class="small muted">Kill switch: turn off to require manual approval everywhere.</span></span>
@@ -455,7 +457,7 @@ export async function mountPrinters(ctx: Ctx) {
       void wrap(() => ctx.api.updateSettings({ auto_print_global: on }), on ? "Auto-print enabled" : "Auto-print disabled everywhere");
     },
   });
-  const unsub = ctx.api.subscribe(["printers", "settings", "print_requests", "bridge_status"], debounce(() => void load(), 400));
+  const unsub = ctx.api.subscribe(["printers", "settings", "print_requests", "bridge_status"], debounce(refresher(load), 400));
   await load();
   return () => {
     off(); unsub();
@@ -476,11 +478,14 @@ export async function mountSettings(ctx: Ctx) {
     return s.length > 220 ? s.slice(0, 220) + "…" : s;
   };
   ctx.main.innerHTML = html`
+    <h1 class="sr-only">Settings</h1>
     <form class="card stack" id="event">
       <h2>Event</h2>
       <label class="field">Event name <input type="text" name="event_name" value="${settings.event_name}" maxlength="60"></label>
       <label class="field">Event code <span class="hint">(makers type this; changing it asks everyone to re-enter)</span>
         <input type="text" name="event_code" class="code" value="${priv.event_code}" minlength="3" maxlength="32" required></label>
+      ${ctx.api.mode !== "demo" && /^make2026$/i.test(priv.event_code ?? "")
+        ? html`<p class="error" role="alert">⚠️ MAKE2026 is the example code from the public project page, so anyone can use it. Pick your own code and save.</p>` : ""}
       <div class="row">
         <label class="field grow">Active requests per maker <input type="number" name="per_maker_limit" min="1" max="10" value="${settings.per_maker_limit}"></label>
         <label class="field grow">Cooldown (s) <input type="number" name="request_cooldown_seconds" min="0" max="3600" value="${settings.request_cooldown_seconds}"></label>

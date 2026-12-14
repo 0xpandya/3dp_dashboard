@@ -26,6 +26,7 @@ class FakeDB:
             "settings", "settings_private", "printers", "designs", "print_requests", "audit_log",
             "bridge_status", "profiles", "bridge_secrets", "bambuddy_status")}
         self.storage: dict[str, bytes] = {}
+        self.storage_created: dict[str, str] = {}   # "bucket/path" -> ISO time (default: long ago)
         self._ids = itertools.count(1)
 
     # --- seeding -------------------------------------------------------------
@@ -132,8 +133,13 @@ class FakeDB:
                 if not any(o["name"] == folder for o in out):
                     out.append({"name": folder, "id": None, "metadata": None})
             else:
-                out.append({"name": rest, "id": rest, "metadata": {"eTag": str(hash(v)), "size": len(v)}})
+                out.append({"name": rest, "id": rest, "metadata": {"eTag": str(hash(v)), "size": len(v)},
+                            "created_at": self.storage_created.get(k, "2020-01-01T00:00:00+00:00")})
         return out
+
+    async def remove_files(self, bucket: str, paths: list[str]) -> None:
+        for p in paths:
+            self.storage.pop(f"{bucket}/{p}", None)
 
     def public_url(self, bucket: str, path: str) -> str:
         return f"http://x/storage/v1/object/public/{bucket}/{path}"

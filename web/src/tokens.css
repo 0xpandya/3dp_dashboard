@@ -58,6 +58,7 @@
   --color-ok: var(--brand-green);     --color-ok-text: #11743f;   --color-ok-soft: #e2f5ea;
   --color-warn: var(--brand-yellow);  --color-warn-text: #6b4e00; --color-warn-soft: #fff3cf;
   --color-danger: var(--brand-red);   --color-danger-text: #b3172b; --color-danger-soft: #fde5e8;
+  --color-danger-solid: #b3172b;      /* filled red behind white text (brand red is only 3.9:1) */
   --color-info: var(--brand-yellow);  --color-info-text: var(--brand-ink); --color-info-soft: #fff3cf;
   --color-idle: #8a8384;              --color-idle-text: #6b6566; --color-idle-soft: #efedeb;
 

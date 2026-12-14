@@ -8,7 +8,7 @@
 import type { Ctx } from "../main";
 import type { BambuddyStatus, BridgeStatus, EventSettings, KeyInfo, Printer, PrivateSettings } from "../types";
 import { debounce, html, onAction, raw } from "../lib/dom";
-import { confirmDialog, errorMessage, toast } from "../lib/ui";
+import { confirmDialog, errorMessage, refresher, toast } from "../lib/ui";
 import { fmtAgo } from "../logic/format";
 import { bridgeOnline } from "../logic/status";
 import { normaliseBambuddyUrl, PRINTER_ID_RE, sameModel } from "../logic/bambuddy";
@@ -101,6 +101,7 @@ export async function mountConfig(ctx: Ctx) {
           <span><b>Bridge → Bambuddy</b><br><span class="small muted">Jobs go into your Bambuddy server's library and print queue. Bambuddy talks to the printers.</span></span></label>
         <label class="field">Bambuddy address <span class="hint">(as the bridge computer reaches it, e.g. http://192.168.1.20:8000)</span>
           <input type="text" name="bambuddy_url" value="${priv.bambuddy_url ?? ""}" placeholder="http://192.168.1.20:8000" autocomplete="off" inputmode="url"></label>
+        <p class="small muted">The bridge sends the API key to this address, so keep it on the lab's own network (plain http is fine there) or use https.</p>
         <div class="row"><span class="grow"></span><button class="btn primary">Save</button></div>
       </form>
 
@@ -231,7 +232,7 @@ export async function mountConfig(ctx: Ctx) {
 
   ctx.main.addEventListener("submit", onSubmit);
   const unsub = ctx.api.subscribe(["bambuddy_status", "bridge_status", "printers", "settings_private"],
-    debounce(async () => { await load(); refreshStatus(); }, 400));
+    debounce(refresher(async () => { await load(); refreshStatus(); }), 400));
   await load();
   render();
   return () => { off(); unsub(); ctx.main.removeEventListener("submit", onSubmit); };

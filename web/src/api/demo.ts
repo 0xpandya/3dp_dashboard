@@ -317,7 +317,7 @@ export class DemoApi implements Api {
   async cancelMyRequest(id: number) {
     this.mutate((s) => {
       const r = s.requests.find((x) => x.id === id && x.maker_id === this.uid());
-      if (!r || r.status !== "pending") fail("Only pending requests can be cancelled");
+      if (!r || (r.status !== "pending" && r.status !== "queued")) fail("Only requests that are still waiting can be cancelled");
       this.setStatus(r, "stopped", { reason: "Cancelled by maker" });
     });
   }

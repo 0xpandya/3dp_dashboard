@@ -82,7 +82,7 @@ async function boot() {
   const badges: Record<string, number> = {};
 
   app.innerHTML = `
-    <div id="banners"></div>
+    <aside id="banners" aria-label="Notices"></aside>
     <header class="topbar">
       <img class="logo" src="${import.meta.env.BASE_URL}icons/ma-symbol.png" alt="Maker's Asylum">
       <span class="divider" aria-hidden="true"></span>

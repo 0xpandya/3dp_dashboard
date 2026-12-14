@@ -18,6 +18,28 @@ export function toast(msg: string, kind: "info" | "error" = "info", ms = 3500) {
   setTimeout(() => t.remove(), ms);
 }
 
+/**
+ * Background refresh (realtime events, timers) that never fails silently: on an
+ * error it tells the person once and tries again a little later, so a page never
+ * sits on stale data without saying so.
+ */
+let lastRefreshToast = 0;
+export function refresher(load: () => Promise<void>, retryMs = 10_000): () => void {
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  const run = () => {
+    clearTimeout(retry);
+    load().catch((e) => {
+      console.warn("refresh failed", e);
+      if (Date.now() - lastRefreshToast > 30_000) {
+        lastRefreshToast = Date.now();
+        toast(navigator.onLine ? "Couldn't refresh. Retrying…" : "You're offline. Retrying when you're back…", "error", 4000);
+      }
+      retry = setTimeout(run, retryMs);
+    });
+  };
+  return run;
+}
+
 export function errorMessage(e: unknown): string {
   if (e && typeof e === "object" && "message" in e) return String((e as { message: unknown }).message);
   return String(e);

@@ -104,9 +104,11 @@ class BambuddyApi:
         return (await self._req("GET", f"/printers/{bid}/status")).json()
 
     async def upload(self, path: Path, filename: str) -> int:
+        # big files over Wi-Fi take longer than the usual 20 s request timeout
         with path.open("rb") as f:
             r = await self._req("POST", "/library/files", params={"generate_stl_thumbnails": "false"},
-                                files={"file": (filename, f, "application/octet-stream")})
+                                files={"file": (filename, f, "application/octet-stream")},
+                                timeout=httpx.Timeout(20.0, write=600.0, read=120.0))
         data = r.json()
         return int(data["id"])
 
@@ -206,6 +208,15 @@ class BambuddyPrinter(PrinterClient):
     def signature(self) -> tuple:
         """Changes when the bridge must rebuild this client (config changed)."""
         return ("bambuddy", self.api.key_fingerprint, self.bambuddy_id, self.model, self.has_camera)
+
+    @property
+    def job_id(self) -> Optional[int]:
+        """Bambuddy queue item id of the job this printer is running for us (None = none known)."""
+        return int(self._item["id"]) if self._item and self._item.get("id") is not None else None
+
+    async def adopt(self, item_id: int) -> None:
+        """Follow an existing queue item again (the bridge restarted while it was queued or printing)."""
+        self._item = await self.api.queue_item(int(item_id))
 
     @property
     def waiting_reason(self) -> Optional[str]:

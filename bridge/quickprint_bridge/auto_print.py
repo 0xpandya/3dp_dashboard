@@ -99,8 +99,35 @@ class AutoPrintDecision:
 # ---------------------------------------------------------------------------
 # Pure gate logic (conditions 1, 2, 4, 6) - unit tested without hardware
 # ---------------------------------------------------------------------------
+def wish_type(wish: Optional[str]) -> Optional[str]:
+    """The filament type a maker asked for ("PLA · #DDC8F2" -> "PLA"); None for "Any" or no wish."""
+    text = (wish or "").strip()
+    if not text or text.lower().startswith("any"):
+        return None
+    first = text.split("·")[0].strip()
+    if not first or first.startswith("#"):
+        return None
+    return first.upper()
+
+
+def filament_problem(wish: Optional[str], loaded: Optional[list]) -> Optional[str]:
+    """Why the loaded filament doesn't match the maker's wish (None = fine or unknown)."""
+    want = wish_type(wish)
+    types = {str(f.get("type") or "").upper() for f in (loaded or []) if f.get("type")}
+    if not want or not types:
+        return None
+    if want in types:
+        return None
+    return f"maker asked for {want}, printer has {', '.join(sorted(types))} loaded"
+
+
+def auto_printable(design: Optional[dict]) -> bool:
+    """Only catalog files the team sliced and checked may start without a person."""
+    return bool(design) and (design.get("source") or "catalog") == "catalog" and not design.get("needs_slicing")
+
+
 def static_gates(*, settings: dict, printer_row: dict, printer_cfg: PrinterConfig,
-                 state: PrinterState, design: Optional[dict]) -> list[GateCheck]:
+                 state: PrinterState, design: Optional[dict], wish: Optional[str] = None) -> list[GateCheck]:
     cfg = printer_cfg.auto_print
     checks: list[GateCheck] = []
 
@@ -137,6 +164,12 @@ def static_gates(*, settings: dict, printer_row: dict, printer_cfg: PrinterConfi
     # 4. job compatibility + time filter
     if design is None:
         checks.append(GateCheck("job", False, "no queued job"))
+    elif (design.get("source") or "catalog") != "catalog":
+        checks.append(GateCheck("job", False, "maker's own file: a person must check and approve it"))
+    elif design.get("needs_slicing"):
+        checks.append(GateCheck("job", False, "file still needs slicing"))
+    elif filament_problem(wish, printer_row.get("loaded_filaments")):
+        checks.append(GateCheck("job", False, filament_problem(wish, printer_row.get("loaded_filaments")) or ""))
     elif design.get("printer_model") != printer_row.get("model"):
         checks.append(GateCheck("job", False, f"design is sliced for {design.get('printer_model')}"))
     elif not design_visible(design, settings):
@@ -165,14 +198,14 @@ def plate_gate(name: str, verdict: PlateVerdict, threshold: float) -> GateCheck:
 # ---------------------------------------------------------------------------
 async def evaluate(*, client: PrinterClient, printer_cfg: PrinterConfig, printer_row: dict, settings: dict,
                    design: Optional[dict], request_id: Optional[int], checker: PlateChecker,
-                   dry_run: bool = False,
+                   dry_run: bool = False, wish: Optional[str] = None,
                    sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep) -> AutoPrintDecision:
     cfg: AutoPrintConfig = printer_cfg.auto_print
     roi = printer_row.get("plate_roi") or cfg.roi
     decision = AutoPrintDecision(printer_cfg.id, request_id, allowed=False, dry_run=dry_run)
     try:
         decision.checks = static_gates(settings=settings, printer_row=printer_row, printer_cfg=printer_cfg,
-                                       state=client.state, design=design)
+                                       state=client.state, design=design, wish=wish)
         if decision.failed:
             return decision        # don't bother the camera if a static gate already failed
 
@@ -181,7 +214,7 @@ async def evaluate(*, client: PrinterClient, printer_cfg: PrinterConfig, printer
                 await sleep(cfg.confirm_delay_s)
                 # printer state may have changed during the wait
                 recheck = static_gates(settings=settings, printer_row=printer_row, printer_cfg=printer_cfg,
-                                       state=client.state, design=design)
+                                       state=client.state, design=design, wish=wish)
                 if any(not c.ok for c in recheck):
                     decision.checks += [GateCheck("confirm_state", False, "; ".join(
                         c.detail for c in recheck if not c.ok))]

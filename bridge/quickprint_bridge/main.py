@@ -37,6 +37,7 @@ import argparse
 import asyncio
 import hashlib
 import logging
+import os
 import signal
 import time
 from datetime import datetime, timezone
@@ -44,7 +45,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from . import __version__
-from .auto_print import evaluate as evaluate_auto_print
+from .auto_print import auto_printable, evaluate as evaluate_auto_print
 from .bambu_lan import BambuLanPrinter
 from . import catalog_sync
 from .bambuddy import BambuddyApi, BambuddyPrinter, check_connection
@@ -65,6 +66,9 @@ BAMBUDDY_CHECK_EVERY_S = 60  # refresh the Bambuddy connection test / printer li
 BAMBUDDY_STUCK_S = 180       # tell admins when Bambuddy holds a started job this long
 CATALOG_SETTLE_S = 120      # leave files younger than this alone
 CATALOG_SYNC_S = 60          # look for new / removed files in the designs bucket this often
+UPLOAD_SWEEP_S = 600         # look for makers' files no request uses this often
+UPLOAD_ORPHAN_S = 3600       # ... and delete them once they are this old
+SHUTDOWN_WAIT_S = 60         # on stop, let jobs being sent finish this long
 
 
 def file_ext(file_path: str) -> str:
@@ -136,6 +140,13 @@ class Bridge:
         self._catalog_skipped: dict[str, str] = {}    # bucket file -> etag/size we couldn't add
         self._catalog_disabled: set[int] = set()       # designs switched off this run (file missing)
         self.realtime: Optional[RealtimeListener] = None
+        # Starts run as background tasks in the service (a slow upload must not hold up
+        # stop/pause on other printers); tests call tick() and get them inline.
+        self.inline_starts = True
+        self._start_tasks: dict[int, asyncio.Task] = {}
+        self._sent: set[int] = set()            # start sent, status not yet saved as printing
+        self._last_upload_sweep = -1e9
+        self._backend_ready = False             # first backend sync done since start
 
     # ------------------------------------------------------------------ setup
     async def start(self) -> None:
@@ -156,6 +167,7 @@ class Bridge:
 
     async def run_forever(self) -> None:
         await self.start()
+        self.inline_starts = False
         rt = asyncio.create_task(self.realtime.run_forever()) if self.realtime else None
         try:
             while not self.stopping:
@@ -173,6 +185,9 @@ class Bridge:
         finally:
             if rt:
                 rt.cancel()
+            if self._start_tasks:
+                log.info("waiting for %d job(s) being sent before stopping", len(self._start_tasks))
+                await asyncio.wait(list(self._start_tasks.values()), timeout=SHUTDOWN_WAIT_S)
             await self.heartbeat(message="stopped")
             for c in self.clients.values():
                 await c.close()
@@ -195,17 +210,89 @@ class Bridge:
         await self.sync_backend(private, printers, active)
 
         await self.sync_mock_plates(printers)
+        for job in [j for j in active if j["status"] == Status.PRINTING.value]:
+            await self.restore_backend_job(job)
         await self.push_printer_status(printers, active)
         await self.handle_controls(active)
         for job in [j for j in active if j["status"] == Status.APPROVED.value]:
-            await self.start_job(job, printers)
+            if job["id"] in self._start_tasks:
+                continue          # still being sent
+            if self.inline_starts:
+                await self.start_job(job, printers)
+            else:
+                self._start_tasks[job["id"]] = asyncio.create_task(self._start_in_background(job, printers))
         for job in [j for j in active if j["status"] == Status.PRINTING.value]:
             await self.follow_job(job, printers)
         await self.camera_tasks(printers)
         await self.auto_print_tasks(printers, settings)
         await self.notify_new_requests()
         await self.sync_catalog()
+        await self.sweep_uploads()
         await self.heartbeat()
+
+    async def _start_in_background(self, job: dict, printers: dict[str, dict]) -> None:
+        try:
+            await self.start_job(job, printers)
+        except Exception:  # noqa: BLE001 - never retry a start on its own; next tick decides
+            log.exception("starting request %s failed", job.get("id"))
+        finally:
+            self._start_tasks.pop(job["id"], None)
+            self.wake.set()
+
+    async def restore_backend_job(self, job: dict) -> None:
+        """After a bridge restart, re-attach a printing job to its Bambuddy queue item."""
+        client = self.clients.get(job.get("printer_id") or "")
+        bid = job.get("backend_job_id")
+        if not isinstance(client, BambuddyPrinter) or not bid or client.job_id is not None:
+            return
+        try:
+            await client.adopt(int(bid))
+            log.info("[%s] picked up Bambuddy item %s for request %s", job["printer_id"], bid, job["id"])
+        except (PrinterError, ValueError) as e:
+            log.warning("[%s] can't pick up Bambuddy item %s: %s", job["printer_id"], bid, e)
+
+    # ------------------------------------------------------------------ makers' files nobody uses
+    async def sweep_uploads(self) -> None:
+        """Delete files in uploads/<user>/ that no design points to, once they are an hour old.
+
+        Makers upload first and then create the request, so a file can be orphaned
+        (closed tab, failed request). The storage policy allows 5 files per maker."""
+        t = time.monotonic()
+        if t - self._last_upload_sweep < UPLOAD_SWEEP_S:
+            return
+        self._last_upload_sweep = t
+        try:
+            folders = [o["name"] for o in await self.db.list_files("designs", "uploads/") if not o.get("id")]
+            designs = await self.db.select("designs", "select=file_path&source=eq.upload")
+        except SupabaseError as e:
+            log.warning("upload sweep skipped: %s", e)
+            return
+        used = {d["file_path"][len("storage:"):] for d in designs if str(d.get("file_path", "")).startswith("storage:")}
+        stale: list[str] = []
+        now = datetime.now(timezone.utc)
+        for folder in folders:
+            try:
+                files = await self.db.list_files("designs", f"uploads/{folder}/")
+            except SupabaseError as e:
+                log.warning("upload sweep: can't list %s: %s", folder, e)
+                continue
+            for o in files:
+                if not o.get("id"):
+                    continue
+                path = f"uploads/{folder}/{o['name']}"
+                created = parse_ts(o.get("created_at"))
+                if path in used or not created or (now - created).total_seconds() < UPLOAD_ORPHAN_S:
+                    continue
+                stale.append(path)
+        if not stale:
+            return
+        try:
+            await self.db.remove_files("designs", stale)
+        except SupabaseError as e:
+            log.warning("upload sweep: delete failed: %s", e)
+            return
+        log.info("deleted %d unused upload(s)", len(stale))
+        await self.audit("uploads.swept", "storage:designs/uploads", {"files": len(stale)})
 
     # ------------------------------------------------------------------ catalog <- designs bucket
     async def sync_catalog(self, force: bool = False) -> None:
@@ -345,7 +432,10 @@ class Bridge:
             cur, new = self.signatures.get(pid), wanted.get(pid)
             if cur == new:
                 continue
-            if pid in busy:
+            # A job in progress keeps its client, except on the first sync after a restart:
+            # then the startup client (printers.toml) never ran it, and the job must be
+            # followed through the backend that did (e.g. Bambuddy).
+            if pid in busy and self._backend_ready:
                 await self.notify_once(f"swap:{pid}", f"Printer {pid}: backend change waiting",
                                        "It switches once the current job is finished.")
                 continue
@@ -378,6 +468,7 @@ class Bridge:
                 log.error("[%s] connect failed: %s", pid, e)
             log.info("[%s] now using %s", pid, "Bambuddy printer %s" % new[2] if new[0] == "bambuddy" else "printers.toml")
         self.mode = self.compute_mode()
+        self._backend_ready = True
         # close old Bambuddy connections once no printer (still finishing a job) uses them
         in_use = {id(c.api) for c in self.clients.values() if isinstance(c, BambuddyPrinter)}
         for api in [a for a in self._retired if id(a) not in in_use]:
@@ -515,16 +606,25 @@ class Bridge:
                 raise PrinterError("design file path escapes CATALOG_DIR")
             return path
         if fp.startswith("storage:"):
-            return self.s.data_dir / "cache" / Path(fp[len("storage:"):]).name
+            # keyed by the full storage path: two makers' "part.gcode.3mf" must not share a copy
+            key = hashlib.sha256(fp.encode()).hexdigest()[:16]
+            return self.s.data_dir / "cache" / f"{key}_{Path(fp[len('storage:'):]).name}"[:200]
         raise PrinterError(f"unsupported file_path {fp!r}")
+
+    async def _download_to(self, fp: str, path: Path) -> None:
+        """Download a storage file and swap it in atomically (two printers may fetch the same design)."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = await self.db.download("designs", fp[len("storage:"):])
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.{id(data)}.part")
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
 
     async def fetch_file(self, design: dict) -> Path:
         path = self.resolve_file(design)
         fp: str = design["file_path"]
-        if fp.startswith("storage:") and not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            data = await self.db.download("designs", fp[len("storage:"):])
-            path.write_bytes(data)
+        # No checksum to tell a stale copy from the current file: always fetch it fresh.
+        if fp.startswith("storage:") and (not path.exists() or not design.get("file_sha256")):
+            await self._download_to(fp, path)
         if not path.exists():
             if self.mock_for(design.get("printer_model")):
                 return path       # mock printers accept missing demo files
@@ -533,7 +633,7 @@ class Bridge:
             digest = hashlib.sha256(path.read_bytes()).hexdigest()
             if digest != design["file_sha256"] and fp.startswith("storage:"):
                 # the cached copy is stale (the file was replaced in Storage): fetch it again
-                path.write_bytes(await self.db.download("designs", fp[len("storage:"):]))
+                await self._download_to(fp, path)
                 digest = hashlib.sha256(path.read_bytes()).hexdigest()
             if digest != design["file_sha256"]:
                 raise PrinterError("file checksum does not match the catalog (re-run ingest)")
@@ -547,7 +647,7 @@ class Bridge:
             await self.audit("request.requeued", f"request:{job['id']}", {"reason": reason,
                                                                           "printer": job["printer_id"]})
             await self.notifier.send("Print not started",
-                                     f"#{job['id']} {job['maker_name']} on {job['printer_id']}: {reason}. "
+                                     f"#{job['id']} on {job['printer_id']}: {reason}. "
                                      "It is back in the queue; approve again when the printer is ready.",
                                      priority="high", tags="warning")
 
@@ -555,6 +655,10 @@ class Bridge:
         pid = job.get("printer_id")
         design = job.get("design") or {}
         client = self.clients.get(pid or "")
+        if job["id"] in self._sent and client is not None:
+            # the start went out but saving "printing" failed (database blip): never send it twice
+            await self.mark_started(job, pid, design, client)
+            return
         if client is None:
             await self.requeue(job, f"printer '{pid}' is not configured on the bridge")
             return
@@ -598,14 +702,45 @@ class Bridge:
         except (PrinterError, SupabaseError, OSError) as e:
             await self.requeue(job, f"couldn't start: {e}")
             return
+        self._sent.add(job["id"])
         self._started_mono[job["id"]] = time.monotonic()
-        if await self.set_status(job, Status.PRINTING, started_at=now_iso(), progress=0,
-                                 attempts=int(job.get("attempts") or 0) + 1):
+        await self.mark_started(job, pid, design, client)
+
+    async def mark_started(self, job: dict, pid: str, design: dict, client: PrinterClient) -> None:
+        """Save that a start was sent. If the request changed meanwhile (Stop pressed while it
+        was being sent), stop the printer again: nothing may print untracked."""
+        extra: dict[str, Any] = {"started_at": now_iso(), "progress": 0,
+                                 "attempts": int(job.get("attempts") or 0) + 1}
+        if isinstance(client, BambuddyPrinter) and client.job_id is not None:
+            extra["backend_job_id"] = str(client.job_id)
+        if await self.set_status(job, Status.PRINTING, **extra):
+            self._sent.discard(job["id"])
             await self.update_printer(pid, {"current_request_id": job["id"], "needs_plate_clear": True,
                                             "last_job_outcome": None})
             await self.audit("printer.start_sent", f"request:{job['id']}",
                              {"printer": pid, "design": design.get("slug"), "via": job.get("approved_via")})
             log.info("started request %s on %s", job["id"], pid)
+            return
+        fresh = await self.db.select_one("print_requests", f"select=status&id=eq.{job['id']}")
+        self._sent.discard(job["id"])
+        status = (fresh or {}).get("status")
+        log.warning("request %s became %s while it was being started on %s: stopping the printer",
+                    job["id"], status, pid)
+        try:
+            await client.stop()
+            stopped = True
+        except PrinterError as e:
+            stopped = False
+            log.error("[%s] stop after cancelled start failed: %s", pid, e)
+        await self.update_printer(pid, {"needs_plate_clear": True, "last_job_outcome": "stopped",
+                                        "current_request_id": None})
+        await self.audit("printer.start_cancelled", f"request:{job['id']}",
+                         {"printer": pid, "status": status, "stop_sent": stopped})
+        await self.notifier.send("⚠️ Print stopped right after starting" if stopped else "⚠️ STOP THE PRINTER",
+                                 f"#{job['id']} on {pid} was {status} while it was being sent. "
+                                 + ("The printer was told to stop; check the plate." if stopped else
+                                    "The stop command failed: stop it on the printer screen now."),
+                                 priority="high" if stopped else "urgent", tags="warning")
 
     # ------------------------------------------------------------------ 4. follow
     async def follow_job(self, job: dict, printers: dict[str, dict]) -> None:
@@ -616,7 +751,7 @@ class Bridge:
         st = client.state
         if not st.connected:
             await self.notify_once(f"lost:{pid}", f"⚠️ Lost connection to {pid}",
-                                   f"Printing #{job['id']} ({job['maker_name']}). Check the printer; nothing will "
+                                   f"Printing #{job['id']}. Check the printer; nothing will "
                                    "start automatically.", priority="high")
             return
         started = self._started_mono.get(job["id"])
@@ -647,7 +782,7 @@ class Bridge:
         if gs == "FINISH":
             if await self.set_status(job, Status.DONE, progress=100, remaining_seconds=0):
                 await self.after_job(pid, "done")
-                await self.notifier.send("✅ Print done", f"#{job['id']} for {job['maker_name']} on {pid}. "
+                await self.notifier.send("✅ Print done", f"#{job['id']} on {pid}. "
                                          "Collect it and clear the plate.", tags="white_check_mark")
         elif gs == "FAILED" or st.hms_errors or st.print_error:
             reason = "Printer reported an error"
@@ -749,7 +884,9 @@ class Bridge:
             candidates = await self.db.select(
                 "print_requests",
                 "select=*,design:designs(*)&status=in.(pending,queued)&order=created_at.asc&limit=20")
-            job = next((j for j in candidates if (j.get("design") or {}).get("printer_model") == row["model"]), None)
+            # only catalog files the team sliced: makers' own files always need a person
+            job = next((j for j in candidates if (j.get("design") or {}).get("printer_model") == row["model"]
+                        and auto_printable(j.get("design"))), None)
             if job is None:
                 continue
             self._last_auto[pid] = time.monotonic()
@@ -758,7 +895,7 @@ class Bridge:
                                     cfg.auto_print, self.s.anthropic_api_key, self.s.vision_model)
             decision = await evaluate_auto_print(client=client, printer_cfg=cfg, printer_row=row, settings=settings,
                                                  design=job.get("design"), request_id=job["id"], checker=checker,
-                                                 dry_run=self.s.dry_run)
+                                                 dry_run=self.s.dry_run, wish=job.get("filament_wish"))
             await self.record_auto_decision(pid, decision)
             if decision.allowed and not self.s.dry_run:
                 rows = await self.db.update(
@@ -771,7 +908,7 @@ class Bridge:
                                      {"printer": pid, "via": "auto", "confidence": decision.confidence},
                                      actor="auto-print")
                     await self.notifier.send("🤖 Auto-print started",
-                                             f"#{job['id']} {job['maker_name']} on {pid} "
+                                             f"#{job['id']} on {pid} "
                                              f"(plate clear, confidence {decision.confidence:.2f})")
                     self.wake.set()     # start it right away
             elif not decision.allowed:
@@ -808,7 +945,7 @@ class Bridge:
                 continue
             d = r.get("design") or {}
             await self.notifier.send("🖨️ New print request",
-                                     f"{r['maker_name']} wants \"{d.get('name')}\" ({d.get('printer_model')}). "
+                                     f"#{r['id']}: \"{d.get('name')}\" ({d.get('printer_model')}). "
                                      "Open the dashboard to approve.", tags="printer")
 
     # ------------------------------------------------------------------ 8. heartbeat

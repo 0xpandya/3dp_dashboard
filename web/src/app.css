@@ -8,7 +8,7 @@ body {
 h1, h2, h3 { font-family: var(--font-heading); font-weight: var(--weight-heading); line-height: 1.1; letter-spacing: var(--heading-tracking); margin: 0 0 var(--space-3); }
 h1 { font-size: var(--text-xl); }
 h2 { font-size: var(--text-lg); }
-h3 { font-size: var(--text-md); }
+h3, h2.h3 { font-size: var(--text-md); }
 p { margin: 0 0 var(--space-3); }
 a { color: var(--color-text); text-decoration-color: var(--color-primary); text-decoration-thickness: 3px; text-underline-offset: 3px; }
 img { max-width: 100%; display: block; }
@@ -51,6 +51,13 @@ main { max-width: var(--max-width); margin: 0 auto; padding: var(--space-4) var(
 .bottomnav a[aria-current="page"] { color: var(--color-text); }
 .bottomnav a[aria-current="page"]::after { content: ""; position: absolute; left: 22%; right: 22%; bottom: 6px; height: 4px; border-radius: var(--radius-pill); background: var(--color-primary); }
 .bottomnav .badge { position: absolute; top: 6px; left: calc(50% + 6px); }
+/* the admin bar has six tabs: tighter labels so they fit a phone */
+@media (max-width: 480px) {
+  .bottomnav a { font-size: 9.5px; letter-spacing: 0.02em; padding: 0 2px; }
+  .bottomnav a span:not(.badge) { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+/* visually hidden, still read by screen readers */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
 /* ---------- basics ---------- */
 .card { background: var(--color-surface); border: var(--border-w) solid var(--color-border); border-radius: var(--radius-md); box-shadow: var(--shadow-1); padding: var(--space-4); }
@@ -81,7 +88,7 @@ main { max-width: var(--max-width); margin: 0 auto; padding: var(--space-4) var(
 .btn:disabled { opacity: 0.45; cursor: not-allowed; box-shadow: none; }
 .btn.primary, .btn.ok { background: var(--color-primary); border-color: var(--color-primary); color: var(--color-primary-contrast); }
 .btn.primary:hover:not(:disabled), .btn.ok:hover:not(:disabled) { background: var(--color-primary-hover); border-color: var(--color-primary-hover); }
-.btn.danger { background: var(--color-danger); border-color: var(--color-danger); color: #fff; }
+.btn.danger { background: var(--color-danger-solid); border-color: var(--color-danger-solid); color: #fff; }
 .btn.ghost { background: var(--color-surface); box-shadow: var(--shadow-sm); }
 .btn.block { width: 100%; }
 .btn.big { min-height: 56px; font-size: 15px; }
@@ -201,9 +208,10 @@ input[type=range] { width: 100%; min-height: var(--tap); accent-color: var(--col
 @keyframes shimmer { to { background-position: -200% 0; } }
 .empty-state { text-align: center; padding: var(--space-6) var(--space-4); color: var(--color-text-muted); }
 .empty-state .icon { font-size: 44px; margin-bottom: var(--space-2); }
-.toast-wrap { position: fixed; left: 0; right: 0; bottom: calc(var(--nav-height) + var(--space-3)); display: flex; flex-direction: column; align-items: center; gap: var(--space-2); z-index: 50; pointer-events: none; padding: 0 var(--space-4); }
+/* toasts drop in at the top so they never cover the buttons above the bottom nav */
+.toast-wrap { position: fixed; left: 0; right: 0; top: calc(env(safe-area-inset-top, 0px) + var(--space-3)); display: flex; flex-direction: column; align-items: center; gap: var(--space-2); z-index: 50; pointer-events: none; padding: 0 var(--space-4); }
 .toast { background: var(--color-bar); color: var(--color-bar-ink); border: var(--border-w) solid var(--color-bar); padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm); box-shadow: var(--shadow-2); box-shadow: 4px 4px 0 var(--color-primary); font-weight: 600; max-width: 480px; }
-.toast.error { background: var(--color-danger); color: #fff; border-color: var(--color-border); box-shadow: var(--shadow-md); }
+.toast.error { background: var(--color-danger-solid); color: #fff; border-color: var(--color-border); box-shadow: var(--shadow-md); }
 
 .join { max-width: 420px; margin: var(--space-5) auto; }
 .join .logo-lg { width: 200px; max-width: 70%; height: auto; margin: 0 auto var(--space-3); background: var(--logo-plate); border-radius: var(--radius-md); padding: 6px 10px; }
