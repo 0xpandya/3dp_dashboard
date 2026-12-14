@@ -4,7 +4,7 @@
 import type { Ctx } from "../main";
 import type { Design, EventSettings } from "../types";
 import { assetUrl, debounce, esc, html, onAction, raw } from "../lib/dom";
-import { confirmDialog, errorMessage, filamentPill, sheet, toast } from "../lib/ui";
+import { confirmDialog, errorMessage, filamentPill, refresher, sheet, toast } from "../lib/ui";
 import { fmtDuration, fmtGrams } from "../logic/format";
 import { designVisibility, TIME_PRESETS, type Visibility } from "../logic/filter";
 import { prettyName, readThreeMf, slugify, toWebp, type ThreeMfInfo } from "../lib/threemf";
@@ -118,6 +118,7 @@ export async function mountAdminCatalog(ctx: Ctx) {
     const vis = mains().filter((m) => designVisibility(m, settings) === "visible").length;
     const max = maxMin();
     ctx.main.innerHTML = html`
+      <h1 class="sr-only">Catalog</h1>
       <section class="card stack">
         <h2>Print-time filter</h2>
         <div class="presets" role="group" aria-label="Presets">${TIME_PRESETS.map((p) => html`
@@ -373,9 +374,10 @@ export async function mountAdminCatalog(ctx: Ctx) {
   });
   ctx.main.addEventListener("input", onInput);
   ctx.main.addEventListener("change", onChange);
+  const refresh = refresher(load);
   const unsub = ctx.api.subscribe(["designs", "settings"], debounce(() => {
     const a = document.activeElement as HTMLInputElement | null;
-    if (!a?.dataset?.range && a?.dataset?.q === undefined && !document.querySelector("dialog[open]")) void load();
+    if (!a?.dataset?.range && a?.dataset?.q === undefined && !document.querySelector("dialog[open]")) refresh();
   }, 500));
   await load();
   return () => { off(); unsub(); ctx.main.removeEventListener("input", onInput); ctx.main.removeEventListener("change", onChange); };

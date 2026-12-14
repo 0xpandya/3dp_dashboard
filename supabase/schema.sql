@@ -254,6 +254,19 @@ create table if not exists public.print_requests (
 alter table public.print_requests
   add column if not exists filament_wish text check (filament_wish is null or char_length(filament_wish) <= 80);
 
+-- Deleting a maker (purge_maker_data removes anonymous users) keeps their
+-- request history: maker_id becomes null instead of the row being deleted.
+alter table public.print_requests alter column maker_id drop not null;
+do $$ begin
+  alter table public.print_requests drop constraint if exists print_requests_maker_id_fkey;
+  alter table public.print_requests add constraint print_requests_maker_id_fkey
+    foreign key (maker_id) references public.profiles (id) on delete set null;
+end $$;
+-- The print backend's own job id (Bambuddy queue item), so the bridge can pick a
+-- job up again after a restart and still stop or follow it.
+alter table public.print_requests
+  add column if not exists backend_job_id text check (backend_job_id is null or char_length(backend_job_id) <= 64);
+
 create index if not exists print_requests_status_idx on public.print_requests (status, created_at);
 create index if not exists print_requests_maker_idx  on public.print_requests (maker_id, created_at desc);
 
@@ -296,6 +309,10 @@ create table if not exists public.join_attempts (
   at       timestamptz not null default now()
 );
 create index if not exists join_attempts_user_idx on public.join_attempts (user_id, at desc);
+-- Failed attempts are also counted per caller IP: a new anonymous user per guess
+-- must not reset the limit.
+alter table public.join_attempts add column if not exists ip inet;
+create index if not exists join_attempts_ip_idx on public.join_attempts (ip, at desc) where ip is not null;
 
 -- =============================================================================
 -- Helper functions
@@ -494,6 +511,22 @@ drop trigger if exists settings_private_code on public.settings_private;
 create trigger settings_private_code before update on public.settings_private
   for each row execute function public.settings_private_code_changed();
 
+-- Settings > upload limit also sets the designs bucket's size limit (min 100 MB for catalog files).
+create or replace function public.settings_sync_bucket_limit()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if new.upload_max_mb is distinct from old.upload_max_mb
+     and exists (select 1 from information_schema.columns where table_schema = 'storage'
+                  and table_name = 'buckets' and column_name = 'file_size_limit') then
+    execute 'update storage.buckets set file_size_limit = $1 where id = ''designs'''
+      using greatest(new.upload_max_mb, 100)::bigint * 1024 * 1024;
+  end if;
+  return new;
+end $$;
+drop trigger if exists settings_bucket_limit on public.settings;
+create trigger settings_bucket_limit after update of upload_max_mb on public.settings
+  for each row execute function public.settings_sync_bucket_limit();
+
 create or replace function public.settings_stamp()
 returns trigger language plpgsql as $$
 begin new.updated_at := now(); new.updated_by := auth.uid(); return new; end $$;
@@ -504,9 +537,11 @@ create trigger settings_stamp before update on public.settings
 
 -- ---------------------------------------------------------------------------
 -- Venue Wi-Fi detection (server-side, can't be faked from the browser)
--- PostgREST exposes the HTTP request headers; Supabase's edge sets the caller's
--- address in cf-connecting-ip / x-forwarded-for. TODO: verify on device which
--- header the project receives (Settings > Venue Wi-Fi shows the detected IP).
+-- PostgREST exposes the HTTP request headers. Only cf-connecting-ip is trusted:
+-- Supabase's Cloudflare edge overwrites it with the real caller address, while
+-- x-forwarded-for / x-real-ip can be sent by the browser itself (a forged
+-- "venue IP" would skip the event code). No cf-connecting-ip = unknown = not trusted.
+-- Settings > Venue Wi-Fi shows the detected IP, so admins can see it works.
 -- ---------------------------------------------------------------------------
 create or replace function public.request_ip()
 returns inet
@@ -519,8 +554,7 @@ begin
   exception when others then return null;
   end;
   if h is null then return null; end if;
-  v := coalesce(h->>'cf-connecting-ip', h->>'x-real-ip',
-                btrim(split_part(coalesce(h->>'x-forwarded-for', ''), ',', 1)));
+  v := btrim(coalesce(h->>'cf-connecting-ip', ''));
   if v is null or v = '' then return null; end if;
   return v::inet;
 exception when others then
@@ -578,6 +612,7 @@ declare
   uid uuid := auth.uid();
   name text := btrim(coalesce(p_display_name, ''));
   contact text := nullif(btrim(coalesce(p_contact, '')), '');
+  caller_ip inet := public.request_ip();
   recent_fails int;
 begin
   if uid is null then raise exception 'Not signed in' using errcode = '28000'; end if;
@@ -593,12 +628,21 @@ begin
   if recent_fails >= 8 then
     raise exception 'Too many wrong codes. Please ask a team member.' using errcode = '54000';
   end if;
+  -- same limit per network, so throwaway anonymous accounts don't help a guesser
+  -- (30: a busy venue shares one public IP and people mistype)
+  if caller_ip is not null then
+    select count(*) into recent_fails from public.join_attempts a
+     where a.ip = caller_ip and at > now() - interval '10 minutes';
+    if recent_fails >= 30 then
+      raise exception 'Too many wrong codes from this network. Please ask a team member.' using errcode = '54000';
+    end if;
+  end if;
 
   -- On the venue Wi-Fi (see trusted_networks) no code is needed.
   if not public.request_is_trusted()
      and not exists (select 1 from public.settings_private
                   where id = 1 and upper(event_code) = upper(btrim(coalesce(p_code, '')))) then
-    insert into public.join_attempts (user_id) values (uid);
+    insert into public.join_attempts (user_id, ip) values (uid, caller_ip);
     raise exception 'That event code is not right' using errcode = '28P01';
   end if;
 
@@ -659,6 +703,8 @@ begin
     raise exception 'Please wait a few seconds before requesting again' using errcode = '54000';
   end if;
 
+  -- serialise the queue-size check across makers so parallel requests can't overshoot it
+  perform pg_advisory_xact_lock(hashtext('quickprint:pending_total'));
   select count(*) into pending_total from public.print_requests where status = 'pending';
   if pending_total >= s.max_pending_total then
     raise exception 'The queue is full right now. Please try again later.' using errcode = '54000';
@@ -789,7 +835,7 @@ begin
   return r;
 end $$;
 
--- Makers may cancel their own request while it is still pending.
+-- Makers may cancel their own request until it is sent to a printer (pending or queued).
 create or replace function public.cancel_my_request(p_request_id bigint)
 returns public.print_requests
 language plpgsql security definer set search_path = public
@@ -798,10 +844,10 @@ declare r public.print_requests;
 begin
   update public.print_requests
      set status = 'stopped', reason = 'Cancelled by maker'
-   where id = p_request_id and maker_id = auth.uid() and status = 'pending'
+   where id = p_request_id and maker_id = auth.uid() and status in ('pending','queued')
   returning * into r;
   if r.id is null then
-    raise exception 'Only pending requests can be cancelled' using errcode = '22023';
+    raise exception 'Only requests that are still waiting can be cancelled' using errcode = '22023';
   end if;
   return r;
 end $$;
@@ -1050,8 +1096,8 @@ begin
   get diagnostics n_prof = row_count;
   delete from public.join_attempts;
   begin
-    -- requests reference profiles with ON DELETE CASCADE, so only delete users with
-    -- no remaining active jobs
+    -- request rows keep their history (maker_id becomes null); users with a job
+    -- still on a printer stay until it finishes
     delete from auth.users u
      where coalesce(u.is_anonymous, false)
        and not exists (select 1 from public.print_requests pr
@@ -1106,6 +1152,20 @@ begin
   perform public.write_audit('request.attach_sliced', 'request:' || r.id,
     jsonb_build_object('file', p_path, 'model', p_printer_model));
   return d;
+end $$;
+
+-- How many files the caller has in uploads/<their id>/ (storage policy limit).
+-- SECURITY DEFINER: a policy on storage.objects can't query storage.objects itself.
+create or replace function public.my_upload_count()
+returns int
+language plpgsql stable security definer set search_path = public
+as $$
+declare n int := 0;
+begin
+  if to_regclass('storage.objects') is null or auth.uid() is null then return 0; end if;
+  execute 'select count(*) from storage.objects where bucket_id = ''designs'' and name like $1'
+    into n using 'uploads/' || auth.uid()::text || '/%';
+  return n;
 end $$;
 
 -- The Bambuddy API key is write-only for admins: they can set or clear it, and

@@ -96,9 +96,10 @@ def test_replaced_storage_file_is_downloaded_again(tmp_path):
         b, db, d = make_bridge(tmp_path, FakeBambuddy())
         new = b"new sliced file"
         db.storage["designs/ring.gcode.3mf"] = new
-        cache = tmp_path / "data" / "cache" / "ring.gcode.3mf"
-        cache.write_bytes(b"old cached copy")
         design = {"file_path": "storage:ring.gcode.3mf", "file_sha256": hashlib.sha256(new).hexdigest(), "printer_model": "A1"}
+        cache = b.resolve_file(design)
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_bytes(b"old cached copy")
         path = await b.fetch_file(design)
         assert path.read_bytes() == new
         for c in b.clients.values():

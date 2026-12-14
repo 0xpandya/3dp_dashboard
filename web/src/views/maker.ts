@@ -4,7 +4,7 @@
 import type { Ctx } from "../main";
 import type { Design, EventSettings, PrintRequest } from "../types";
 import { assetUrl, debounce, html, onAction, raw } from "../lib/dom";
-import { confirmDialog, errorMessage, sheet, toast } from "../lib/ui";
+import { confirmDialog, errorMessage, refresher, sheet, toast } from "../lib/ui";
 import { fmtDuration, fmtGrams, fmtTime } from "../logic/format";
 import { isActive, MAKER_STATUS } from "../logic/status";
 import { toastUploaded, uploadForm } from "../lib/upload";
@@ -170,7 +170,7 @@ export async function mountCatalog(ctx: Ctx) {
   };
 
   const off = onAction(ctx.main, { open: (el) => open(Number(el.dataset.id)), upload });
-  const unsub = ctx.api.subscribe(["designs", "settings", "print_requests"], debounce(() => void load(), 300));
+  const unsub = ctx.api.subscribe(["designs", "settings", "print_requests"], debounce(refresher(load), 300));
   await load();
   return () => { off(); unsub(); };
 }
@@ -179,9 +179,14 @@ export async function mountCatalog(ctx: Ctx) {
 export async function mountMyPrint(ctx: Ctx) {
   ctx.main.innerHTML = `<div class="skel line"></div>`;
   let timer: ReturnType<typeof setInterval> | undefined;
+  let printerNames: Record<string, string> = {};
+  let announced = "";
 
   const load = async () => {
     const [mine, est] = await Promise.all([ctx.api.myRequests(), ctx.api.myQueueEstimate().catch(() => null)]);
+    if (!Object.keys(printerNames).length) {
+      printerNames = Object.fromEntries((await ctx.api.listPrinters().catch(() => [])).map((p) => [p.id, p.name]));
+    }
     const current = mine.find((r) => isActive(r.status)) ?? mine[0];
     ctx.setNavBadge("/my", mine.some((r) => isActive(r.status)) ? 1 : 0);
     if (!current) {
@@ -192,11 +197,20 @@ export async function mountMyPrint(ctx: Ctx) {
     const st = MAKER_STATUS[current.status];
     const waiting = ["pending", "approved", "queued"].includes(current.status) && est && est.request_id === current.id;
     const history = mine.filter((r) => r.id !== current.id);
+    const printerName = current.printer_id ? (printerNames[current.printer_id] ?? current.printer_id) : "";
+    // Only a change of status is announced to screen readers, not every refresh.
+    const say = `${st.label}. ${current.design?.name ?? ""}`;
+    const announce = say !== announced ? say : "";
+    announced = say;
+    const estimate = !waiting ? "" : current.status === "pending"
+      ? (est!.estimated_wait_seconds < 90 ? "After approval" : `~${fmtDuration(est!.estimated_wait_seconds)}`)
+      : (est!.estimated_wait_seconds < 90 ? "Any moment" : `~${fmtDuration(est!.estimated_wait_seconds)}`);
     ctx.main.innerHTML = html`
-      <section class="card status-hero ${st.tone}" aria-live="polite">
+      <p class="sr-only" role="status">${announce}</p>
+      <section class="card status-hero ${st.tone}">
         <div class="icon" aria-hidden="true">${st.icon}</div>
         <h1>${st.label}</h1>
-        <p><b>${current.design?.name ?? "Your design"}</b>${current.printer_id ? ` · ${current.printer_id.toUpperCase()}` : ""}</p>
+        <p><b>${current.design?.name ?? "Your design"}</b>${printerName ? ` · ${printerName}` : ""}</p>
         ${current.filament_wish ? html`<p class="small">🧵 You asked for: ${fmtWish(current.filament_wish)}</p>` : ""}
         <p>${current.reason && !isActive(current.status) ? current.reason : st.text}</p>
         ${current.design?.needs_slicing && isActive(current.status) ? html`<p class="small">📐 Your file is waiting for the team to slice it.</p>` : ""}
@@ -204,12 +218,12 @@ export async function mountMyPrint(ctx: Ctx) {
           <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${current.progress}"><div style="width:${current.progress}%"></div></div>
           <p class="row" style="justify-content:space-between;margin-top:var(--space-2)"><b>${current.progress}%</b><span>${fmtDuration(current.remaining_seconds)} left</span></p>
           ${current.control_requested === "stop" ? html`<p class="small">Stopping…</p>` : ""}` : ""}
-        ${waiting ? html`<p class="small muted">Estimated wait</p><div class="bigtime">${est!.estimated_wait_seconds < 90 ? "Any moment" : `~${fmtDuration(est!.estimated_wait_seconds)}`}</div>
+        ${waiting ? html`<p class="small muted">Estimated wait</p><div class="bigtime">${estimate}</div>
           <p class="small">You're number ${est!.position} in line for the ${current.design?.printer_model ?? ""}.</p>` : ""}
         ${current.status === "done" ? html`<p class="small">Finished ${fmtTime(current.finished_at)}</p>` : ""}
       </section>
       <div class="stack" style="margin-top:var(--space-4)">
-        ${current.status === "pending" ? html`<button class="btn ghost block" data-action="cancel" data-id="${current.id}">Cancel request</button>` : ""}
+        ${current.status === "pending" || current.status === "queued" ? html`<button class="btn ghost block" data-action="cancel" data-id="${current.id}">Cancel request</button>` : ""}
         ${!isActive(current.status) ? html`<a class="btn primary block big" href="#/designs">Print something else</a>` : ""}
       </div>
       ${history.length ? html`<h2 class="section-title">Earlier</h2><div class="card">${history.map((r) => html`
@@ -223,11 +237,13 @@ export async function mountMyPrint(ctx: Ctx) {
       if (ok === null) return;
       try { await ctx.api.cancelMyRequest(Number(el.dataset.id)); toast("Request cancelled"); }
       catch (e) { toast(errorMessage(e), "error"); }
-      void load();
+      reload();
     },
   });
-  const reload = debounce(() => void load(), 250);
-  const unsub = ctx.api.subscribe(["print_requests", "printers"], reload);
+  const reload = debounce(refresher(load), 250);
+  // Own requests only: the bridge's printer status pushes would reload every maker's
+  // page several times a minute. Progress arrives on the request row itself.
+  const unsub = ctx.api.subscribe(["print_requests"], reload);
   timer = setInterval(reload, 30_000);   // keeps the wait estimate fresh even without events
   await load();
   return () => { off(); unsub(); clearInterval(timer); };

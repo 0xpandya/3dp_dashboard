@@ -5,7 +5,10 @@
 -- =============================================================================
 
 insert into public.settings (id) values (1) on conflict (id) do nothing;
-insert into public.settings_private (id, event_code) values (1, 'MAKE2026') on conflict (id) do nothing;
+-- A random event code for a new project (MAKE2026 is in this public repo, so anyone could
+-- use it). Admins see and change it in Settings. Existing projects keep their code.
+insert into public.settings_private (id, event_code)
+values (1, 'QP-' || upper(substr(md5(gen_random_uuid()::text), 1, 6))) on conflict (id) do nothing;
 insert into public.bridge_status (id) values (1) on conflict (id) do nothing;
 insert into public.bridge_secrets (id) values (1) on conflict (id) do nothing;
 insert into public.bambuddy_status (id) values (1) on conflict (id) do nothing;

@@ -3,7 +3,7 @@
 import type { Ctx } from "../main";
 import type { HistoryRow, Printer } from "../types";
 import { debounce, html, onAction, raw } from "../lib/dom";
-import { errorMessage, sheet } from "../lib/ui";
+import { errorMessage, refresher, sheet } from "../lib/ui";
 import { fmtDuration, fmtGrams } from "../logic/format";
 import { filterHistory, historyCsv, historyStats, type Count, type HistoryFilter } from "../logic/history";
 
@@ -46,7 +46,7 @@ function dayChart(days: Count[]) {
   if (days.length < 2) return html``;
   const max = Math.max(...days.map((d) => d.count));
   const short = (key: string) => new Date(key + "T12:00:00").toLocaleDateString([], { day: "numeric", month: "short" });
-  return html`<section class="card"><h3>Prints per day</h3>
+  return html`<section class="card"><h2 class="h3">Prints per day</h2>
     <div class="vbars" role="img" aria-label="${days.map((d) => `${short(d.key)}: ${d.count}`).join(", ")}">
       ${days.map((d) => html`<div class="vbar" title="${short(d.key)}: ${d.count}">
         <b>${d.count}</b><span style="height:${Math.max(4, Math.round((d.count / max) * 100))}%"></span><i>${short(d.key)}</i></div>`)}
@@ -123,9 +123,9 @@ export async function mountHistory(ctx: Ctx) {
       </div>
       ${dayChart(s.byDay)}
       <div class="dash-grid">
-        <section class="card"><h3>By printer</h3>${bars(s.byPrinter)}</section>
-        <section class="card"><h3>Top designs</h3>${bars(s.topDesigns)}</section>
-        <section class="card"><h3>Top makers</h3>${bars(s.topMakers)}</section>
+        <section class="card"><h2 class="h3">By printer</h2>${bars(s.byPrinter)}</section>
+        <section class="card"><h2 class="h3">Top designs</h2>${bars(s.topDesigns)}</section>
+        <section class="card"><h2 class="h3">Top makers</h2>${bars(s.topMakers)}</section>
       </div>`.value;
 
     if (!list.length) {
@@ -194,6 +194,6 @@ export async function mountHistory(ctx: Ctx) {
   });
 
   await load();
-  const unsub = ctx.api.subscribe(["print_requests"], debounce(() => void load(), 1500));
+  const unsub = ctx.api.subscribe(["print_requests"], debounce(refresher(load), 1500));
   return () => { off(); unsub(); };
 }

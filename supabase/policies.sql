@@ -112,7 +112,9 @@ revoke all on public.bridge_secrets from authenticated;
 revoke insert, update, delete on public.bambuddy_status from authenticated;
 
 -- Function execute rights -----------------------------------------------------
-revoke execute on all functions in schema public from public, anon;
+-- Supabase's default privileges can grant every new function to anon and
+-- authenticated directly, so revoke from both: only the list below is callable.
+revoke execute on all functions in schema public from public, anon, authenticated;
 grant execute on function
   public.is_admin(),
   public.join_event(text, text, text),
@@ -134,7 +136,8 @@ grant execute on function
   public.purge_maker_data(),
   public.design_is_visible(public.designs),
   public.design_passes_time_filter(int, boolean, int, int),
-  public.admin_current_ip()
+  public.admin_current_ip(),
+  public.my_upload_count()
 to authenticated;
 
 -- The bridge (service role) updates print_requests, which fires the state-machine
@@ -165,6 +168,15 @@ begin
       ('designs',    'designs',    false),
       ('snapshots',  'snapshots',  false)
     on conflict (id) do nothing;
+    -- Storage refuses oversized files before they land (the upload RPC re-checks the
+    -- admin's limit). Catalog files get at least 100 MB.
+    if exists (select 1 from information_schema.columns where table_schema = 'storage'
+                and table_name = 'buckets' and column_name = 'file_size_limit') then
+      update storage.buckets
+         set file_size_limit = greatest(coalesce((select upload_max_mb from public.settings where id = 1), 50), 100)::bigint * 1024 * 1024
+       where id = 'designs';
+      update storage.buckets set file_size_limit = 10 * 1024 * 1024 where id in ('thumbnails', 'snapshots');
+    end if;
 
     drop policy if exists "qp thumbnails admin write"  on storage.objects;
     drop policy if exists "qp thumbnails admin update" on storage.objects;
@@ -203,7 +215,9 @@ begin
         and public.upload_file_kind(name) is not null
         and (public.is_admin() or (
           (select uploads_enabled from public.settings where id = 1)
-          and exists (select 1 from public.profiles where id = auth.uid() and joined_at is not null))));
+          and exists (select 1 from public.profiles where id = auth.uid() and joined_at is not null)
+          -- at most 5 files per maker (the bridge deletes files no request uses after an hour)
+          and public.my_upload_count() < 5)));
     create policy "qp uploads own read" on storage.objects
       for select to authenticated using (
         bucket_id = 'designs'

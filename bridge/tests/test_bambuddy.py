@@ -188,9 +188,7 @@ def make_bridge(tmp_path: Path, fake: FakeBambuddy):
         db.add("printers", id=pid, name=pid, model=model, auto_print_enabled=False, camera_available=False,
                needs_plate_clear=False, last_job_outcome=None, current_request_id=None, last_seen=None,
                bambuddy_printer_id=None, calibrate_requested_at=None, snapshot_requested_at=None)
-    up = tmp_path / "data" / "cache" / "abc-robot.gcode"
-    up.parent.mkdir(parents=True)
-    up.write_bytes(b"G28\n")
+    db.storage["designs/uploads/u1/abc-robot.gcode"] = b"G28\n"
     d = db.add("designs", id=201, slug="upload-abc", name="Robot", file_path="storage:uploads/u1/abc-robot.gcode",
                print_seconds=600, printer_model="P1S", enabled=True, plate=1, source="upload", needs_slicing=False)
     s = Settings(supabase_url="http://x", supabase_key="k", catalog_dir=tmp_path / "cat", data_dir=tmp_path / "data",

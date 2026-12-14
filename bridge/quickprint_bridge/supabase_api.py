@@ -95,6 +95,13 @@ class SupabaseClient:
                 return out
             offset += 1000
 
+    async def remove_files(self, bucket: str, paths: list[str]) -> None:
+        """Delete objects (Storage API: DELETE /object/{bucket} with a list of paths)."""
+        for i in range(0, len(paths), 100):
+            r = await self.http.request("DELETE", f"{self.url}/storage/v1/object/{bucket}",
+                                        json={"prefixes": paths[i:i + 100]})
+            self._raise(r)
+
     def public_url(self, bucket: str, path: str) -> str:
         return f"{self.url}/storage/v1/object/public/{bucket}/{quote(path)}"
 

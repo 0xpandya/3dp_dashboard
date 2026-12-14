@@ -55,7 +55,7 @@ upload release (Dec 2026) needs both: it adds tables, a storage policy and chang
 The three files, if you prefer running them in order:
 1. `supabase/schema.sql`: tables, state machine, RPCs, realtime publication
 2. `supabase/policies.sql`: Row Level Security + storage buckets (`thumbnails`, `designs`, `snapshots`)
-3. `supabase/seed.sql`: the three printers, demo designs, default settings (event code `MAKE2026`)
+3. `supabase/seed.sql`: the three printers, demo designs, default settings (a random event code: find it in the app under Settings)
 
 Change the event code later in the admin Settings page.
 
@@ -168,7 +168,7 @@ pip install -r requirements.txt
 python -m quickprint_bridge --mock   # all printers simulated, 30x speed (MOCK_SPEED)
 ```
 
-Open the site with your Supabase keys, join with `MAKE2026`, request a design, approve it as
+Open the site with your Supabase keys, join with the event code from Settings, request a design, approve it as
 admin and watch it print, finish and ask for the plate to be cleared. The mock P1S has a
 synthetic camera: tap **Calibrate empty plate**, turn on auto-print, and new P1S requests start
 by themselves until a finished part is left on the plate. `--dry-run` evaluates everything but

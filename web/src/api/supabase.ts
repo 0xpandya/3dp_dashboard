@@ -104,7 +104,16 @@ export class SupabaseApi implements Api {
     const { data: s } = await this.sb.auth.getSession();
     if (!s.session) throw new Error("Not signed in");
     const path = `uploads/${s.session.user.id}/${storageName(file.name, rand())}`;
-    check(await this.sb.storage.from("designs").upload(path, file, { upsert: false, contentType: "application/octet-stream" }));
+    const res = await this.sb.storage.from("designs").upload(path, file, { upsert: false, contentType: "application/octet-stream" });
+    if (res.error) {
+      // Storage's own wording is technical: say what the maker can do instead
+      const msg = res.error.message || "";
+      if (/row-level security|violates/i.test(msg)) {
+        throw new Error("Couldn't upload: you already have several files waiting. Ask the team, or try again in an hour.");
+      }
+      if (/maximum allowed size|too large|413/i.test(msg)) throw new Error("That file is too big to upload here.");
+      throw res.error;
+    }
     return path;
   }
 

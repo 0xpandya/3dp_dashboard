@@ -24,6 +24,7 @@ insert into auth.users (id, is_anonymous) values
   ('00000000-0000-0000-0000-0000000000b2', true);
 update public.profiles set role = 'admin', display_name = 'Admin Ana' where id = '00000000-0000-0000-0000-00000000000a';
 update public.settings set request_cooldown_seconds = 0;
+update public.settings_private set event_code = 'MAKE2026';   -- seed picks a random one
 
 -- ---------------------------------------------------------------- maker 1
 set role authenticated;
@@ -107,10 +108,15 @@ select pg_temp.expect_error($$select public.request_print((select id from public
 
 -- purge
 select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000a', false);
+reset role;
+select count(*) as requests_before_purge from public.print_requests \gset
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-00000000000a', false);
 select public.purge_maker_data();
 reset role;
 select pg_temp.assert((select count(*) from public.profiles where contact is not null) = 0, 'contacts purged');
 select pg_temp.assert((select count(*) from public.print_requests where maker_name <> 'Maker') = 0, 'names anonymised');
+select pg_temp.assert((select count(*) from public.print_requests) = :requests_before_purge, 'purge keeps request history');
 
 
 -- venue Wi-Fi: no event code needed from a trusted public IP
@@ -122,8 +128,12 @@ select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b3
 select set_config('request.headers', '{"x-forwarded-for": "198.51.100.9, 10.0.0.1"}', false);
 select pg_temp.assert(not (public.network_status()->>'trusted')::boolean, 'other network is not trusted');
 select pg_temp.expect_error($$select public.join_event('', 'Wifi')$$, 'not right');
-select set_config('request.headers', '{"x-forwarded-for": "203.0.113.42, 10.0.0.1"}', false);
-select pg_temp.assert((public.network_status()->>'trusted')::boolean, 'venue network trusted (xff)');
+-- a forged X-Forwarded-For / X-Real-IP must not count (the browser can send those)
+select set_config('request.headers', '{"x-forwarded-for": "203.0.113.42, 10.0.0.1", "x-real-ip": "203.0.113.42"}', false);
+select pg_temp.assert(not (public.network_status()->>'trusted')::boolean, 'forged xff is not trusted');
+select pg_temp.expect_error($$select public.join_event('', 'Wifi')$$, 'not right');
+select set_config('request.headers', '{"cf-connecting-ip": "203.0.113.42", "x-forwarded-for": "198.51.100.9"}', false);
+select pg_temp.assert((public.network_status()->>'trusted')::boolean, 'venue network trusted (cf-connecting-ip)');
 select public.join_event('', 'Wifi');
 select pg_temp.expect_error($$select public.admin_current_ip()$$, 'Admins only');
 select set_config('request.headers', '{"cf-connecting-ip": "203.0.113.7"}', false);
@@ -227,6 +237,53 @@ select pg_temp.assert((select design_id from public.print_requests where id = :f
 update public.designs set enabled = false where slug = 'bookmark-a1';
 select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000b5', false);
 select pg_temp.assert((select count(*) from public.designs where variant_of is not null) = 0, 'versions hide with their main design');
+reset role;
+
+-- ---------------------------------------------------------------- QC fixes
+-- makers can cancel a queued request too
+reset role;
+insert into auth.users (id, is_anonymous) values ('00000000-0000-0000-0000-0000000000c1', true);
+update public.settings set paused = false, request_cooldown_seconds = 0, max_print_seconds = null;
+update public.settings_private set event_code = 'QCCODE1', trusted_networks = '{}';
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000c1', false);
+select public.join_event('QCCODE1', 'Cy');
+select (public.request_print((select id from public.designs where slug = 'cable-clip-a1mini'))).id as q1 \gset
+reset role;
+update public.print_requests set status = 'stopped' where status in ('approved','printing');
+update public.print_requests set status = 'approved', printer_id = 'a1mini' where id = :q1;
+update public.print_requests set status = 'queued' where id = :q1;
+set role authenticated;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000c1', false);
+select public.cancel_my_request(:q1);
+select pg_temp.assert((select status from public.print_requests where id = :q1) = 'stopped', 'maker cancels a queued request');
+
+-- wrong codes are limited per network, not just per (throwaway) user
+reset role;
+delete from public.join_attempts;
+insert into auth.users (id, is_anonymous)
+select ('00000000-0000-0000-0000-0000000001' || lpad(i::text, 2, '0'))::uuid, true from generate_series(10, 14) i;
+set role authenticated;
+select set_config('request.headers', '{"cf-connecting-ip": "198.51.100.77"}', false);
+do $$
+declare i int; g int;
+begin
+  for i in 10..13 loop
+    perform set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000001' || lpad(i::text, 2, '0'), false);
+    for g in 1..8 loop
+      begin perform public.join_event('GUESS' || g, 'x'); exception when others then null; end;
+    end loop;
+  end loop;
+end $$;
+select set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-000000000114', false);
+select pg_temp.expect_error($$select public.join_event('QCCODE1', 'x')$$, 'from this network');
+select set_config('request.headers', '', false);
+reset role;
+
+-- internal helpers are not callable from the API
+set role authenticated;
+select pg_temp.expect_error($$select public.write_audit('x', 'y', '{}')$$, 'permission denied');
+select pg_temp.expect_error($$select public.request_guard()$$, 'permission denied');
 reset role;
 
 -- shared print-time filter cases (same file as the Python and TypeScript tests)
