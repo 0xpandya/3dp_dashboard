@@ -91,6 +91,18 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def display_file(name: Optional[str]) -> Optional[str]:
+    """'/data/Metadata/plate_1.gcode' or 'qp_12_keychain.gcode.3mf' -> a short name for the dashboard."""
+    if not name:
+        return None
+    base = str(name).replace("\\", "/").rstrip("/").split("/")[-1]
+    for ext in (".gcode.3mf", ".3mf", ".gcode"):
+        if base.lower().endswith(ext):
+            base = base[: -len(ext)]
+            break
+    return base[:200] or None
+
+
 def parse_ts(v: Optional[str]) -> Optional[datetime]:
     if not v:
         return None
@@ -534,11 +546,11 @@ class Bridge:
             await self.db.update("printers", f"id=eq.{pid}", values)
         except SupabaseError as e:
             # database not upgraded yet (schema.sql): keep pushing everything else
-            if "loaded_filaments" not in values or "loaded_filaments" not in str(e):
+            newer = [k for k in ("loaded_filaments", "current_file") if k in values and k in str(e)]
+            if not newer:
                 raise
-            log.warning("printers.loaded_filaments missing: run supabase/schema.sql to show loaded filament")
-            await self.db.update("printers", f"id=eq.{pid}",
-                                 {k: v for k, v in values.items() if k != "loaded_filaments"})
+            log.warning("printers.%s missing: run supabase/schema.sql", newer[0])
+            await self.update_printer(pid, {k: v for k, v in values.items() if k != newer[0]})
 
     # ------------------------------------------------------------------ 1. status push
     async def push_printer_status(self, printers: dict[str, dict], active: list[dict]) -> None:
@@ -555,9 +567,10 @@ class Bridge:
                 "bed_temp": st.bed_temp, "hms_errors": st.hms_errors,
                 "current_request_id": current.get(pid),
                 "loaded_filaments": st.loaded_filaments,
+                "current_file": display_file(st.current_file) if st.status in ("printing", "paused") else None,
             }
             t = time.monotonic()
-            keys = ("status", "gcode_state", "current_request_id", "loaded_filaments")
+            keys = ("status", "gcode_state", "current_request_id", "loaded_filaments", "current_file")
             changed_state = {k: values[k] for k in keys} != {k: self._last_pushed.get(pid, {}).get(k) for k in keys}
             if changed_state or t - self._last_push.get(pid, 0) >= self.s.progress_interval_s:
                 await self.update_printer(pid, {**values, "last_seen": now_iso() if st.connected else

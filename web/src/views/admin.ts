@@ -1,11 +1,12 @@
 // Admin screens: Requests / Printers / Catalog / Settings (History lives in views/history.ts).
 // Everything updates in realtime (Supabase Realtime, or the demo simulation).
 import type { Ctx } from "../main";
-import type { BridgeStatus, Design, EventSettings, PrintRequest, Printer, Roi } from "../types";
+import type { BambuddyStatus, BridgeStatus, Design, EventSettings, PrintRequest, Printer, Roi } from "../types";
 import { assetUrl, debounce, html, onAction, raw } from "../lib/dom";
 import { confirmDialog, errorMessage, filamentPill, refresher, sheet, toast } from "../lib/ui";
 import { fmtWish, parseWish, recommend, versionsOf } from "../logic/filament";
 import { ding, unlockSound } from "../lib/sound";
+import { unlinkedBambuddy } from "../logic/bambuddy";
 import { fmtAgo, fmtDuration, fmtGrams, fmtTemp, fmtTime } from "../logic/format";
 import { ADMIN_STATUS_TONE, bridgeOnline, printerLabel, printerTone } from "../logic/status";
 import { ipInNetworks, normaliseNetwork } from "../logic/net";
@@ -334,12 +335,14 @@ export async function mountPrinters(ctx: Ctx) {
   let settings: EventSettings;
   let bridge: BridgeStatus | null = null;
   let jobs: PrintRequest[] = [];
+  let bambuddy: BambuddyStatus | null = null;
   const snaps: Record<string, string | null> = {};
   let roiEdit: { id: string; roi: Roi } | null = null;
 
   const load = async () => {
-    [printers, settings, bridge, jobs] = await Promise.all([
+    [printers, settings, bridge, jobs, bambuddy] = await Promise.all([
       ctx.api.listPrinters(), ctx.api.getSettings(), ctx.api.getBridgeStatus(), ctx.api.listRequests(["printing", "approved"]),
+      ctx.api.getBambuddyStatus().catch(() => null),
     ]);
     await Promise.all(printers.filter((p) => p.camera_available).map(async (p) => {
       snaps[p.id] = await ctx.api.snapshotUrl(p.last_plate_check?.snapshot_paths?.at(-1) && (p.last_plate_check.at > (p.snapshot_at ?? "")) ? p.last_plate_check.snapshot_paths.at(-1)! : p.snapshot_path);
@@ -364,7 +367,8 @@ export async function mountPrinters(ctx: Ctx) {
       </div>
       ${p.status === "printing" || p.status === "paused" ? html`<div class="progress"><div style="width:${p.progress ?? 0}%"></div></div>` : ""}
       <div class="small">Filament:${loadedPills(p)}</div>
-      ${job ? html`<div class="small">Now: <b>${job.design?.name}</b> for ${job.maker_name}</div>` : ""}
+      ${job ? html`<div class="small">Now: <b>${job.design?.name}</b> for ${job.maker_name}</div>`
+        : (p.status === "printing" || p.status === "paused") ? html`<div class="small">Now: <b>${p.current_file || "a print"}</b> <span class="muted">(started outside Quick Print)</span></div>` : ""}
       ${p.hms_errors?.length ? html`<div class="error">${p.hms_errors.length} printer error(s): check the printer screen.</div>` : ""}
       ${p.last_job_outcome === "failed" || p.last_job_outcome === "stopped" ? html`<div class="small error">Last job ${p.last_job_outcome}: inspect the printer.</div>` : ""}
       ${p.needs_plate_clear && p.status !== "printing" ? html`<button class="btn primary block" data-action="plate" data-id="${p.id}">✋ I removed the print: mark plate clear</button>` : ""}
@@ -396,6 +400,10 @@ export async function mountPrinters(ctx: Ctx) {
     ctx.main.innerHTML = html`
       <h1 class="sr-only">Printers</h1>
       ${bridgeBanner(bridge)}
+      ${bambuddy?.ok ? unlinkedBambuddy(printers.map((p) => ({ ...p, enabled: true })), bambuddy.printers).map(({ printer: b }) => html`
+        <div class="card banner warn" style="margin-bottom:var(--space-3)">⚠️ Bambuddy's <b>${b.name}</b> (${b.model ?? "?"}) is
+          ${b.connected ? (b.state ?? "connected").toLowerCase() : "offline"} but isn't linked to a printer here, so its prints don't show.
+          <a href="#/admin/config">Link it in Config</a>.</div>`) : ""}
       <div class="card" style="margin-bottom:var(--space-4)">
         <label class="switch"><span><b>Auto-print (all printers)</b><br><span class="small muted">Kill switch: turn off to require manual approval everywhere.</span></span>
           <input type="checkbox" role="switch" data-action="global-auto" ${raw(settings.auto_print_global ? "checked" : "")}></label>
