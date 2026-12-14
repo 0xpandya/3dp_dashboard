@@ -107,6 +107,8 @@ export interface Printer {
   last_plate_check: PlateCheck | null;
   /** Bambuddy's printer id, when the print backend is Bambuddy */
   bambuddy_printer_id?: number | null;
+  /** file the printer is printing (also for jobs started outside Quick Print) */
+  current_file?: string | null;
   /** filament loaded right now, as the bridge last saw it */
   loaded_filaments?: LoadedFilament[];
 }

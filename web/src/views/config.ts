@@ -11,7 +11,7 @@ import { debounce, html, onAction, raw } from "../lib/dom";
 import { confirmDialog, errorMessage, refresher, toast } from "../lib/ui";
 import { fmtAgo } from "../logic/format";
 import { bridgeOnline } from "../logic/status";
-import { normaliseBambuddyUrl, PRINTER_ID_RE, sameModel } from "../logic/bambuddy";
+import { normaliseBambuddyUrl, PRINTER_ID_RE, sameModel, unlinkedBambuddy } from "../logic/bambuddy";
 
 const KNOWN_MODELS = ["A1", "A1 mini", "P1S", "P1P", "X1C", "X1E", "P2S", "H2D"];
 
@@ -82,9 +82,18 @@ export async function mountConfig(ctx: Ctx) {
     </form>`;
   };
 
-  const printerHints = () => priv.print_backend !== "bambuddy" ? html``
-    : html`${status?.ok ? "" : html`<p class="small muted">Connect Bambuddy first to pick its printers from a list.</p>`}
-      <p class="small muted">Linked printers print through Bambuddy. Unlinked ones keep using the bridge's printers.toml.</p>`;
+  const printerHints = () => {
+    if (priv.print_backend !== "bambuddy") return html``;
+    const loose = status?.ok ? unlinkedBambuddy(printers, status.printers) : [];
+    return html`${status?.ok ? "" : html`<p class="small muted">Connect Bambuddy first to pick its printers from a list.</p>`}
+      ${loose.map(({ printer: b, suggest }) => html`<div class="banner warn row" style="margin-bottom:var(--space-2)">
+        <span class="grow">⚠️ Bambuddy's <b>${b.name}</b> (${b.model ?? "?"}${b.connected ? `, ${b.state ?? "connected"}` : ", offline"}) isn't linked to a printer here,
+          so the dashboard can't show what it's doing.${suggest ? "" : " Add a printer of that model below, or link an existing one."}</span>
+        ${suggest ? html`<button type="button" class="btn primary sm" data-action="link" data-printer="${suggest.id}" data-bambuddy="${b.id}">Link to ${suggest.name}</button>` : ""}
+      </div>`)}
+      <p class="small muted">Linked printers print through Bambuddy, and the dashboard shows their live state (including prints started in Bambuddy).
+        Unlinked ones keep using the bridge's printers.toml.</p>`;
+  };
 
   const render = () => {
     const isB = priv.print_backend === "bambuddy";
@@ -202,6 +211,11 @@ export async function mountConfig(ctx: Ctx) {
   };
 
   const off = onAction(ctx.main, {
+    link: async (el) => {
+      const id = el.dataset.printer!;
+      const bid = Number(el.dataset.bambuddy);
+      if (await wrap(() => ctx.api.updatePrinter(id, { bambuddy_printer_id: bid }), "Linked: the dashboard follows it within a few seconds")) { await load(); render(); }
+    },
     test: () => void wrap(() => ctx.api.updatePrivateSettings({ bambuddy_check_requested_at: new Date().toISOString() }), "Asked the bridge to check Bambuddy")
       .then(async () => { await load(); refreshStatus(); }),
     "clear-key": async () => {

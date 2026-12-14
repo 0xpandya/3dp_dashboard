@@ -94,3 +94,11 @@ If you'd rather not store the key in Supabase, leave it empty in Config and set
   file asks for (external spool or AMS) and press *Send again*, or reslice the file for the
   filament that's loaded. Any other reason starting with "Bambuddy:" is copied from Bambuddy's
   queue history.
+* **A print started in Bambuddy (or on the printer) shows as idle**: that printer isn't linked.
+  The bridge follows only Quick Print printers that have a Bambuddy printer picked in Config;
+  an unlinked one keeps the bridge's own printers.toml client (or a simulated printer). Config
+  and Printers warn about every Bambuddy printer nobody is linked to, with a one-tap *Link*
+  button. Once linked, the dashboard shows the printer as printing (file name, progress, time
+  left) whoever started the job, and Quick Print jobs wait until it's free.
+* **Bambuddy shows a printer offline after its IP address changed**: update the address in
+  Bambuddy's printer settings; the bridge only talks to Bambuddy.

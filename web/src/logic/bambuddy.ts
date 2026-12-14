@@ -25,3 +25,17 @@ export function sameModel(qp: string, bambuddy: string | null | undefined): bool
 
 /** Valid Quick Print printer id (same rule as the printers.id check in schema.sql). */
 export const PRINTER_ID_RE = /^[a-z0-9_-]{1,32}$/;
+
+/**
+ * Bambuddy printers that no Quick Print printer is linked to. Their prints never
+ * show on the dashboard. suggest = an unlinked Quick Print printer of the same model.
+ */
+export function unlinkedBambuddy<P extends { id: string; model: string; enabled: boolean; bambuddy_printer_id?: number | null }>(
+  printers: P[], bambuddy: { id: number; name: string; model: string | null; state: string | null; connected: boolean | null }[],
+): { printer: (typeof bambuddy)[number]; suggest: P | null }[] {
+  const linked = new Set(printers.map((p) => p.bambuddy_printer_id).filter((x) => x != null));
+  return bambuddy.filter((b) => !linked.has(b.id)).map((b) => ({
+    printer: b,
+    suggest: printers.find((p) => p.bambuddy_printer_id == null && p.enabled && !!b.model && sameModel(p.model, b.model)) ?? null,
+  }));
+}

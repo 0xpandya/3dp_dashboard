@@ -20,3 +20,19 @@ describe("Bambuddy config helpers", () => {
     expect(PRINTER_ID_RE.test("P1S")).toBe(false);
   });
 });
+
+import { unlinkedBambuddy } from "./bambuddy";
+describe("unlinkedBambuddy", () => {
+  it("finds Bambuddy printers nobody is linked to and suggests a same-model printer", () => {
+    const qp = [
+      { id: "a1", model: "A1", enabled: true, bambuddy_printer_id: 1 },
+      { id: "p1s", model: "P1S", enabled: true, bambuddy_printer_id: null },
+    ];
+    const bb = [
+      { id: 1, name: "Tai Lung", model: "A1", state: null, connected: false },
+      { id: 2, name: "KungFu", model: "P1S", state: "RUNNING", connected: true },
+    ];
+    const r = unlinkedBambuddy(qp, bb);
+    expect(r.map((x) => [x.printer.name, x.suggest?.id])).toEqual([["KungFu", "p1s"]]);
+  });
+});

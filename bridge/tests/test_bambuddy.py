@@ -24,6 +24,7 @@ class FakeBambuddy:
         self.printers = {7: {"id": 7, "name": "P1S bay", "model": "P1S", "serial_number": "01P", "is_active": True}}
         self.state = {7: "IDLE"}
         self.progress = {7: 0.0}
+        self.subtask: dict[int, str] = {}
         self.files: dict[int, str] = {}
         self.queue: dict[int, dict] = {}
         self.calls: list[str] = []
@@ -41,7 +42,8 @@ class FakeBambuddy:
             bid = int(path.split("/")[2])
             return httpx.Response(200, json={"id": bid, "name": "x", "connected": True, "state": self.state[bid],
                                              "progress": self.progress[bid], "remaining_time": 12,
-                                             "temperatures": {"nozzle": 220.0, "bed": 60.0}, "hms_errors": []})
+                                             "temperatures": {"nozzle": 220.0, "bed": 60.0}, "hms_errors": [],
+                                             "subtask_name": self.subtask.get(bid)})
         if req.method == "POST" and path == "/library/files":
             self._id += 1
             self.files[self._id] = "file"
@@ -312,6 +314,37 @@ def test_bambuddy_failure_reason_reaches_the_request(tmp_path):
         row = db.get("print_requests", r["id"])
         assert row["status"] == "failed"
         assert row["reason"].startswith("Bambuddy: No filament loaded")
+        for c in b.clients.values():
+            await c.close()
+    asyncio.run(go())
+
+
+def test_print_started_in_bambuddy_shows_as_busy(tmp_path):
+    async def go():
+        fake = FakeBambuddy()
+        b, db, d = make_bridge(tmp_path, fake)
+        db.get("settings_private", 1).update(print_backend="bambuddy", bambuddy_url="http://bambuddy.lan:8000")
+        db.get("bridge_secrets", 1)["bambuddy_api_key"] = "bb_good"
+        db.get("printers", "p1s")["bambuddy_printer_id"] = 7
+        await b.tick()
+        assert db.get("printers", "p1s")["status"] == "idle"
+        # someone starts a print in Bambuddy itself
+        fake.state[7], fake.progress[7], fake.subtask[7] = "RUNNING", 37.0, "Benchy_PLA.gcode.3mf"
+        await b.clients["p1s"].poll()
+        await b.tick()
+        row = db.get("printers", "p1s")
+        assert (row["status"], row["progress"], row["current_file"], row["current_request_id"]) == \
+            ("printing", 37, "Benchy_PLA", None)
+        # and an approved Quick Print job for that printer waits instead of starting
+        r = db.request(d["id"], status="approved", printer_id="p1s", approved_via="admin",
+                       approved_at=datetime.now(timezone.utc).isoformat())
+        await b.tick()
+        assert db.get("print_requests", r["id"])["status"] == "queued"
+        assert not fake.queue
+        fake.state[7], fake.subtask[7] = "FINISH", ""
+        await b.clients["p1s"].poll()
+        await b.tick()
+        assert db.get("printers", "p1s")["current_file"] is None
         for c in b.clients.values():
             await c.close()
     asyncio.run(go())

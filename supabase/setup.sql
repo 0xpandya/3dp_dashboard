@@ -99,6 +99,10 @@ alter table public.printers
 -- [{"slot": "Ext" | "A1".."D4", "type": "PLA", "color": "#DDC8F2"}]
 alter table public.printers
   add column if not exists loaded_filaments jsonb not null default '[]'::jsonb;
+-- What the printer is printing (name from the printer / Bambuddy), also for prints
+-- started outside Quick Print, so the dashboard shows the printer as busy.
+alter table public.printers
+  add column if not exists current_file text check (current_file is null or char_length(current_file) <= 200);
 
 -- ---------------------------------------------------------------------------
 -- designs: the pre-sliced catalog
