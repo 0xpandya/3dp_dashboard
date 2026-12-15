@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Fix: adding or replacing a catalog design failed with "new row violates row-level security
+  policy" on the thumbnail upload. Storage upserts need a SELECT policy, and the thumbnails
+  bucket had none. Admins now get one (makers still can't write thumbnails).
+  Upgrade: run `supabase/policies.sql`.
+
 ## Version 1 (1.0.0) - 2026-12-14
 
 First named release of Quick Print: the maker print web app (GitHub Pages + Supabase),
