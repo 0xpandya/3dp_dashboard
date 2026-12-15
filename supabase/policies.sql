@@ -153,7 +153,9 @@ grant select on public.print_history to authenticated;
 
 -- =============================================================================
 -- Storage buckets
---   thumbnails : public read (catalog images), admins write
+--   thumbnails : public read (catalog images), admins write. Uploads use upsert, and
+--                Storage upserts need INSERT + UPDATE + SELECT policies, so admins get
+--                a SELECT policy too (the public URL needs no policy).
 --   designs    : private; admins upload sliced files, bridge downloads (service role).
 --                Signed-in users may also upload their own files under
 --                uploads/<their user id>/ (request_upload_print checks the rest).
@@ -180,6 +182,7 @@ begin
 
     drop policy if exists "qp thumbnails admin write"  on storage.objects;
     drop policy if exists "qp thumbnails admin update" on storage.objects;
+    drop policy if exists "qp thumbnails admin read"   on storage.objects;
     drop policy if exists "qp designs admin write"     on storage.objects;
     drop policy if exists "qp designs admin read"      on storage.objects;
     drop policy if exists "qp designs admin update"    on storage.objects;
@@ -192,7 +195,10 @@ begin
     create policy "qp thumbnails admin write" on storage.objects
       for insert to authenticated with check (bucket_id = 'thumbnails' and public.is_admin());
     create policy "qp thumbnails admin update" on storage.objects
-      for update to authenticated using (bucket_id = 'thumbnails' and public.is_admin());
+      for update to authenticated using (bucket_id = 'thumbnails' and public.is_admin())
+                                  with check (bucket_id = 'thumbnails' and public.is_admin());
+    create policy "qp thumbnails admin read" on storage.objects
+      for select to authenticated using (bucket_id = 'thumbnails' and public.is_admin());
     create policy "qp designs admin write" on storage.objects
       for insert to authenticated with check (bucket_id = 'designs' and public.is_admin());
     create policy "qp designs admin read" on storage.objects
