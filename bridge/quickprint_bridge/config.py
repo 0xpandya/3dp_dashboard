@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from .netguard import IpNet, parse_networks
+
 
 def _env_bool(name: str, default: bool = False) -> bool:
     v = os.environ.get(name)
@@ -100,6 +102,10 @@ class Settings:
     anthropic_api_key: Optional[str] = None
     vision_model: str = "claude-opus-5-5"
     public_app_url: Optional[str] = None   # link added to notifications
+    # Bambuddy address pinned in .env (wins over the admin setting) and the networks
+    # the bridge may send the Bambuddy key to (netguard.py)
+    bambuddy_url_pin: Optional[str] = None
+    bambuddy_allowed: list[IpNet] = field(default_factory=lambda: parse_networks("private"))
 
 
 def _build_printer(pid: str, raw: dict[str, Any], force_mock: bool) -> PrinterConfig:
@@ -170,4 +176,6 @@ def load_settings() -> Settings:
         anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY") or None,
         vision_model=os.environ.get("VISION_MODEL", "claude-opus-5-5"),
         public_app_url=os.environ.get("PUBLIC_APP_URL") or None,
+        bambuddy_url_pin=(os.environ.get("BAMBUDDY_URL") or "").strip().rstrip("/") or None,
+        bambuddy_allowed=parse_networks(os.environ.get("BAMBUDDY_ALLOWED_NETWORKS")),
     )

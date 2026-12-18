@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Bridge Pi on Tailscale, no open ports ([docs/tailscale.md](docs/tailscale.md)): the bridge only
+  sends the Bambuddy API key to localhost, LAN or Tailscale addresses (`BAMBUDDY_ALLOWED_NETWORKS`),
+  `BAMBUDDY_URL` in `.env` can pin the address, new `bridge/pi/` scripts for autostart (starts after
+  Tailscale, locks down `.env`) and a deny-incoming firewall that only lets the tailnet in.
+  Printer-network isolation steps for security audit finding 1.
+
 ## Version 1 (1.0.0) - 2026-12-14
 
 First named release of Quick Print: the maker print web app (GitHub Pages + Supabase),
