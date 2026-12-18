@@ -31,6 +31,11 @@ Enforced by a trigger in Postgres (`request_transition_allowed`), mirrored in
   admins set it through `admin_set_bambuddy_key()` and only see "set, ends in …1234"; only the
   bridge's service role reads it. The browser never talks to Bambuddy (it's plain HTTP on the
   LAN, which an HTTPS page couldn't call anyway); the bridge does and reports to `bambuddy_status`.
+  The bridge only sends the key to addresses on `BAMBUDDY_ALLOWED_NETWORKS` (default: localhost,
+  private LAN ranges, Tailscale 100.64.0.0/10), so an admin account can't redirect it to the internet;
+  `BAMBUDDY_URL` in `.env` pins the address outright (`bridge/quickprint_bridge/netguard.py`).
+* The bridge opens no ports. Remote access to its machine is over Tailscale only, with a
+  deny-incoming firewall (`bridge/pi/secure-pi-tailscale.sh`, [tailscale.md](tailscale.md)).
 * Own-file uploads: signed-in users may write only to `designs/uploads/<their uid>/` and only
   printable/sliceable extensions; `request_upload_print` re-checks path, type, size and limits.
 * Double starts prevented by a partial unique index (one approved/printing job per printer) plus

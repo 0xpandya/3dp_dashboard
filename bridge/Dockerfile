@@ -3,7 +3,8 @@
 #   docker run -d --name quickprint-bridge --restart unless-stopped --network host \
 #     --env-file bridge/.env -v $PWD/bridge/printers.toml:/app/printers.toml:ro \
 #     -v $PWD/catalog:/app/catalog:ro -v quickprint-data:/app/data quickprint-bridge
-# --network host keeps LAN access to the printers simple (MQTT 8883, FTPS 990, camera 6000/322).
+# --network host keeps LAN access to the printers simple (MQTT 8883, FTPS 990, camera 6000/322)
+# and lets the bridge reach Bambuddy over Tailscale. The bridge listens on no port: never add -p.
 FROM python:3.12-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates \

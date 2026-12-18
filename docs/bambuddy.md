@@ -17,7 +17,9 @@ settings from Supabase, talks to Bambuddy, and writes what it sees back to `bamb
 
 1. **Upgrade the database**: in Supabase → SQL Editor run `supabase/schema.sql`, then
    `supabase/policies.sql` (both are safe to re-run).
-2. **Update the bridge** (`git pull`, restart the service). No new settings are needed in `.env`.
+2. **Update the bridge** (`git pull`, restart the service). The bridge only sends the API key to
+   Bambuddy addresses on this machine, the LAN or the tailnet (`BAMBUDDY_ALLOWED_NETWORKS`), and
+   `BAMBUDDY_URL` in `.env` can pin the address. See [tailscale.md](tailscale.md) step 3.
 3. **Make an API key in Bambuddy**: Settings → API Keys → new key with **Read status**, **Queue**,
    **Control printer** and **Manage library**. If Bambuddy has user accounts turned on, the key's
    owner must be allowed to print without review, otherwise jobs wait in Bambuddy for approval

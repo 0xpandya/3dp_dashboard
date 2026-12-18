@@ -51,6 +51,7 @@ from . import catalog_sync
 from .bambuddy import BambuddyApi, BambuddyPrinter, check_connection
 from .config import PrinterConfig, Settings, load_settings
 from .mock_printer import MockPrinter
+from .netguard import _resolve as resolve_host, url_problem
 from .notify import Notifier
 from .plate_check import build_checker
 from .printer_base import PrinterClient, PrinterError
@@ -135,6 +136,9 @@ class Bridge:
         self._retired: list[BambuddyApi] = []
         self._bambuddy_checked = 0.0
         self._bambuddy_check_req: Optional[str] = None
+        self.resolve_host = resolve_host          # tests swap in a fake DNS
+        self._url_problem_shown: Optional[str] = None
+        self._url_verdict: tuple[str, float, Optional[str]] = ("", 0.0, None)   # url, checked at, problem
         self._pending_since: dict[int, float] = {}
         self.wake = asyncio.Event()
         self.stopping = False
@@ -405,11 +409,14 @@ class Bridge:
 
     async def sync_backend(self, private: dict, printers: dict[str, dict], active: list[dict]) -> None:
         """Apply the admin's print backend settings: (re)build Bambuddy and per-printer clients."""
-        want_bambuddy = (private.get("print_backend") == "bambuddy" and bool(private.get("bambuddy_url"))
-                         and not self.s.force_mock)
+        admin_url = str(private.get("bambuddy_url") or "").rstrip("/")
+        url = self.s.bambuddy_url_pin or admin_url
+        want_bambuddy = (private.get("print_backend") == "bambuddy" and bool(url) and not self.s.force_mock)
+        problem = await self.bambuddy_url_problem(url) if want_bambuddy else None
+        if problem:
+            want_bambuddy = False
         key = await self.bambuddy_key() if want_bambuddy else None
         if want_bambuddy and key:
-            url = str(private["bambuddy_url"]).rstrip("/")
             if self.bambuddy is None or (self.bambuddy.base_url, self.bambuddy.api_key) != (url, key):
                 if self.bambuddy is not None:
                     self._retired.append(self.bambuddy)
@@ -428,6 +435,15 @@ class Bridge:
             if want_bambuddy and not key:
                 await self.write_bambuddy_status(False, "No Bambuddy API key set. Add one in Configuration.", None)
                 self._bambuddy_check_req = private.get("bambuddy_check_requested_at")
+            req = private.get("bambuddy_check_requested_at")
+            if problem and (problem != self._url_problem_shown or req != self._bambuddy_check_req):
+                self._url_problem_shown = problem
+                self._bambuddy_check_req = req
+                log.warning("Bambuddy not used: %s", problem)
+                await self.write_bambuddy_status(False, problem, None)
+                await self.audit("bambuddy.url_refused", "settings_private", {"url": url, "reason": problem})
+            if not problem:
+                self._url_problem_shown = None
 
         busy = {j["printer_id"] for j in active if j.get("printer_id")}
         wanted: dict[str, tuple] = {}
@@ -493,6 +509,14 @@ class Bridge:
         if not kinds:
             return "none"
         return kinds.pop() if len(kinds) == 1 else "mixed"
+
+    async def bambuddy_url_problem(self, url: str) -> Optional[str]:
+        """Is the Bambuddy address on an allowed network (LAN / tailnet)? Cached per URL for a minute."""
+        last_url, at, problem = self._url_verdict
+        if url != last_url or time.monotonic() - at >= BAMBUDDY_CHECK_EVERY_S:
+            problem = await asyncio.to_thread(url_problem, url, self.s.bambuddy_allowed, self.resolve_host)
+            self._url_verdict = (url, time.monotonic(), problem)
+        return problem
 
     async def write_bambuddy_status(self, ok: bool, error: Optional[str], printers: Optional[list]) -> None:
         row: dict[str, Any] = {"id": 1, "checked_at": now_iso(), "ok": ok, "error": error}

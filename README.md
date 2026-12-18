@@ -27,7 +27,7 @@ Event code `MAKE2026`. Open one tab as a Maker and a second tab at `#/admin/logi
 | `supabase/` | `setup.sql` (one-shot), `schema.sql`, `policies.sql`, `seed.sql`, SQL tests |
 | `bridge/` | Print bridge: Bambu LAN client, MockPrinter, auto-print, Dockerfile, systemd unit |
 | `tools/` | `ingest_catalog.py`: turns a folder of sliced `.gcode.3mf` files into catalog entries |
-| `docs/` | [Bambuddy + configuration](docs/bambuddy.md), [Event day runbook](docs/runbook.md), [Bambu LAN notes](docs/bambu-lan.md), [notifications](docs/notifications.md), [architecture](docs/architecture.md), [15–25 min MakerWorld picks](docs/makerworld-picks.md) |
+| `docs/` | [Bambuddy + configuration](docs/bambuddy.md), [Event day runbook](docs/runbook.md), [Bambu LAN notes](docs/bambu-lan.md), [Tailscale / no open ports](docs/tailscale.md), [notifications](docs/notifications.md), [architecture](docs/architecture.md), [15–25 min MakerWorld picks](docs/makerworld-picks.md) |
 
 ---
 
@@ -124,7 +124,9 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ```
 
 Run it permanently with **Docker** (`bridge/Dockerfile`, use `--network host`) or **systemd**
-(`bridge/quickprint-bridge.service`); instructions are at the top of each file.
+(`sudo bash bridge/pi/install-bridge-autostart-linux.sh`, or `bridge/quickprint-bridge.service`).
+The bridge only makes outgoing connections: **never forward a port or open a tunnel to it.** To
+reach the Pi remotely and lock it down, use Tailscale: [docs/tailscale.md](docs/tailscale.md).
 The `[printers.<id>]` names must match the `printers.id` rows (`a1`, `a1mini`, `p1s`).
 Access codes can live in `.env` as `PRINTER_P1S_ACCESS_CODE=...` instead of the TOML file.
 Printer IPs, serials and access codes never leave this machine.

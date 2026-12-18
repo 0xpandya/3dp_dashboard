@@ -200,6 +200,7 @@ def make_bridge(tmp_path: Path, fake: FakeBambuddy):
     b.realtime = None
     b._last_request_id = 0
     b.bambuddy_factory = lambda url, key: BambuddyApi(url, key, transport=httpx.MockTransport(fake.handler))
+    b.resolve_host = lambda host: {"bambuddy.lan": ["192.168.1.50"], "pi.tail1234.ts.net": ["100.101.102.103"]}.get(host, ["93.184.216.34"])
     return b, db, d
 
 

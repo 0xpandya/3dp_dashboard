@@ -108,7 +108,7 @@ export async function mountConfig(ctx: Ctx) {
           <span><b>Bridge → printers directly</b><br><span class="small muted">Bambu LAN mode, printers set up in the bridge's printers.toml.</span></span></label>
         <label class="check card" style="padding:var(--space-3)"><input type="radio" name="print_backend" value="bambuddy" ${raw(isB ? "checked" : "")}>
           <span><b>Bridge → Bambuddy</b><br><span class="small muted">Jobs go into your Bambuddy server's library and print queue. Bambuddy talks to the printers.</span></span></label>
-        <label class="field">Bambuddy address <span class="hint">(as the bridge computer reaches it, e.g. http://192.168.1.20:8000)</span>
+        <label class="field">Bambuddy address <span class="hint">(as the bridge computer reaches it: http://127.0.0.1:8000 if Bambuddy runs on the bridge Pi, or its LAN / Tailscale address. Public addresses are refused.)</span>
           <input type="text" name="bambuddy_url" value="${priv.bambuddy_url ?? ""}" placeholder="http://192.168.1.20:8000" autocomplete="off" inputmode="url"></label>
         <p class="small muted">The bridge sends the API key to this address, so keep it on the lab's own network (plain http is fine there) or use https.</p>
         <div class="row"><span class="grow"></span><button class="btn primary">Save</button></div>
