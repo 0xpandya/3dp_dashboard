@@ -27,7 +27,7 @@ Event code `MAKE2026`. Open one tab as a Maker and a second tab at `#/admin/logi
 | `supabase/` | `setup.sql` (one-shot), `schema.sql`, `policies.sql`, `seed.sql`, SQL tests |
 | `bridge/` | Print bridge: Bambu LAN client, MockPrinter, auto-print, Dockerfile, systemd unit |
 | `tools/` | `ingest_catalog.py`: turns a folder of sliced `.gcode.3mf` files into catalog entries |
-| `docs/` | [Bambuddy + configuration](docs/bambuddy.md), [Event day runbook](docs/runbook.md), [Bambu LAN notes](docs/bambu-lan.md), [notifications](docs/notifications.md), [architecture](docs/architecture.md), [15–25 min MakerWorld picks](docs/makerworld-picks.md) |
+| `docs/` | [Bambuddy + configuration](docs/bambuddy.md), [Event day runbook](docs/runbook.md), [Fallback when the Pi is down](docs/fallback.md), [Bambu LAN notes](docs/bambu-lan.md), [notifications](docs/notifications.md), [architecture](docs/architecture.md), [15–25 min MakerWorld picks](docs/makerworld-picks.md) |
 
 ---
 

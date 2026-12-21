@@ -35,3 +35,7 @@ Enforced by a trigger in Postgres (`request_transition_allowed`), mirrored in
   printable/sliceable extensions; `request_upload_print` re-checks path, type, size and limits.
 * Double starts prevented by a partial unique index (one approved/printing job per printer) plus
   compare-and-set status updates in the bridge.
+* Failover ([fallback.md](fallback.md)): several bridges may run against one project, but only the
+  holder of `bridge_lease` (service role only, via `claim_bridge_lease()`) commands printers. A
+  holder stops sending commands once 2/3 of the lease TTL passes without a renewal, before any
+  standby may take over.

@@ -16,6 +16,13 @@ reports a change):
   8. notify admins about new requests
   9. heartbeat (bridge_status.last_seen) so the dashboard can show "bridge offline"
 
+Failover (docs/fallback.md): several bridges can share one Supabase project (the Pi
+and a standby PC). Only the holder of the database lease (claim_bridge_lease) does
+anything; the others wait without connecting to printers and take over once the
+holder has missed renewals for BRIDGE_LEASE_TTL seconds. A holder that can't renew
+in time, or finds someone else holding the lease, stops acting and exits so its
+service manager restarts it as a standby.
+
 Print backend (admin Configuration page, settings_private.print_backend):
   * 'lan'      - printers.toml clients (Bambu LAN MQTT/FTPS, or mock)
   * 'bambuddy' - printers linked to a Bambuddy printer go through the Bambuddy
@@ -69,6 +76,7 @@ CATALOG_SYNC_S = 60          # look for new / removed files in the designs bucke
 UPLOAD_SWEEP_S = 600         # look for makers' files no request uses this often
 UPLOAD_ORPHAN_S = 3600       # ... and delete them once they are this old
 SHUTDOWN_WAIT_S = 60         # on stop, let jobs being sent finish this long
+LEASE_SAFETY = 2 / 3         # stop acting once this share of the lease TTL passed without a renewal
 
 
 def file_ext(file_path: str) -> str:
@@ -159,6 +167,15 @@ class Bridge:
         self._sent: set[int] = set()            # start sent, status not yet saved as printing
         self._last_upload_sweep = -1e9
         self._backend_ready = False             # first backend sync done since start
+        # failover lease (see module docstring)
+        self.lease_supported = True             # False: database has no claim_bridge_lease (old schema)
+        self.lease_holder: Optional[str] = None
+        self._lease_ok_at: Optional[float] = None   # monotonic time the last successful claim was SENT
+        self.lease_lost = False
+        self._lease_in_use = False              # set by run_forever; tick() alone (tests) skips the lease
+        self._standby_seen_written = 0.0
+        if settings.print_backend not in (None, "lan"):
+            raise SystemExit("PRINT_BACKEND must be empty or 'lan'")
 
     # ------------------------------------------------------------------ setup
     async def start(self) -> None:
@@ -177,10 +194,111 @@ class Bridge:
         self.realtime = RealtimeListener(self.s.supabase_url, self.s.supabase_key,
                                          ["print_requests", "printers", "settings"], self.wake)
 
+    # ------------------------------------------------------------------ failover lease
+    async def claim_lease(self) -> Optional[bool]:
+        """Claim or renew the lease. True: we hold it. False: another bridge does. None: unknown (error)."""
+        if not self.lease_supported:
+            return True
+        sent = time.monotonic()
+        try:
+            res = await self.db.rpc("claim_bridge_lease", {"p_holder": self.s.bridge_id,
+                                                           "p_ttl_s": int(self.s.lease_ttl_s)})
+        except SupabaseError as e:
+            if "claim_bridge_lease" in str(e) and (" 404 " in str(e) or "PGRST202" in str(e)):
+                log.warning("failover: the database has no claim_bridge_lease() yet (run supabase/schema.sql). "
+                            "Running as the only bridge: do NOT start a second bridge until you do.")
+                self.lease_supported = False
+                return True
+            log.warning("failover: can't reach the lease: %s", e)
+            return None
+        res = res or {}
+        self.lease_holder = res.get("holder")
+        if res.get("held"):
+            self._lease_ok_at = sent
+            return True
+        return False
+
+    def lease_valid(self) -> bool:
+        """Safe to command printers: we renewed recently enough that no standby can have taken over."""
+        if not self.lease_supported or not self._lease_in_use:
+            return not self.lease_lost
+        if self.lease_lost or self._lease_ok_at is None:
+            return False
+        return time.monotonic() - self._lease_ok_at < self.s.lease_ttl_s * LEASE_SAFETY
+
+    async def wait_for_lease(self) -> None:
+        """Standby: wait (without touching any printer) until this bridge may be the active one."""
+        announced = False
+        was_standby = False
+        while not self.stopping:
+            held = await self.claim_lease()
+            if held:
+                if was_standby:
+                    log.warning("failover: taking over as the active bridge")
+                    try:
+                        private = await self.db.select_one("settings_private", "select=ntfy_topic,ntfy_server&id=eq.1") or {}
+                        self.notifier.configure(private.get("ntfy_topic"), private.get("ntfy_server"))
+                    except SupabaseError:
+                        pass
+                    await self.notifier.send(
+                        "🔁 Standby print bridge took over",
+                        f"{self.s.bridge_id} is now driving the printers (the previous bridge stopped reporting).",
+                        tags="repeat", priority="high")
+                return
+            if held is False:
+                was_standby = True
+                if not announced:
+                    log.info("failover: %s is the active bridge; this one (%s) is on standby and takes over "
+                             "if it stops for %.0f s", self.lease_holder, self.s.bridge_id, self.s.lease_ttl_s)
+                    announced = True
+                await self.standby_heartbeat()
+            try:
+                await asyncio.wait_for(self.wake.wait(), timeout=min(5.0, self.s.lease_ttl_s / 4))
+            except asyncio.TimeoutError:
+                pass
+            self.wake.clear()
+
+    async def standby_heartbeat(self) -> None:
+        t = time.monotonic()
+        if t - self._standby_seen_written < self.s.heartbeat_interval_s:
+            return
+        self._standby_seen_written = t
+        try:
+            await self.db.update("bridge_status", "id=eq.1",
+                                 {"standby_host": self.s.bridge_id, "standby_seen": now_iso()})
+        except SupabaseError as e:
+            log.warning("standby heartbeat failed: %s", e)
+
+    async def keep_lease(self) -> None:
+        """Active bridge: renew the lease; give up (and exit) if it can't be kept."""
+        every = self.s.lease_ttl_s / 4
+        while not self.stopping and self.lease_supported:
+            await asyncio.sleep(every)
+            if self.stopping:
+                return
+            held = await self.claim_lease()
+            if held:
+                continue
+            other = held is False and self.lease_holder not in (None, self.s.bridge_id)
+            if other or not self.lease_valid():
+                log.error("failover: lost the lease (%s); stopping so the standby can drive the printers",
+                          f"held by {self.lease_holder}" if other else "couldn't renew in time")
+                self.lease_lost = True
+                self.stopping = True
+                self.wake.set()
+                return
+
     async def run_forever(self) -> None:
+        self._lease_in_use = True
+        await self.wait_for_lease()
+        if self.stopping:
+            await self.notifier.close()
+            await self.db.close()
+            return
         await self.start()
         self.inline_starts = False
         rt = asyncio.create_task(self.realtime.run_forever()) if self.realtime else None
+        keeper = asyncio.create_task(self.keep_lease())
         try:
             while not self.stopping:
                 try:
@@ -195,12 +313,20 @@ class Bridge:
                     pass
                 self.wake.clear()
         finally:
+            keeper.cancel()
             if rt:
                 rt.cancel()
-            if self._start_tasks:
+            if self._start_tasks and self.lease_lost:
+                # another bridge owns the printers now: don't finish sending anything
+                for task in self._start_tasks.values():
+                    task.cancel()
+                await asyncio.wait(list(self._start_tasks.values()), timeout=10)
+            elif self._start_tasks:
                 log.info("waiting for %d job(s) being sent before stopping", len(self._start_tasks))
                 await asyncio.wait(list(self._start_tasks.values()), timeout=SHUTDOWN_WAIT_S)
-            await self.heartbeat(message="stopped")
+            if not self.lease_lost:
+                await self.heartbeat(message="stopped")
+                await self.release_lease()
             for c in self.clients.values():
                 await c.close()
             for api in [self.bambuddy, *self._retired]:
@@ -209,8 +335,19 @@ class Bridge:
             await self.notifier.close()
             await self.db.close()
 
+    async def release_lease(self) -> None:
+        """Clean stop: let a standby take over right away instead of after the TTL."""
+        if not self.lease_supported:
+            return
+        try:
+            await self.db.rpc("release_bridge_lease", {"p_holder": self.s.bridge_id})
+        except SupabaseError as e:
+            log.warning("failover: couldn't release the lease: %s", e)
+
     # ------------------------------------------------------------------ main tick
     async def tick(self) -> None:
+        if self.lease_lost:
+            return
         settings = await self.db.select_one("settings", "select=*&id=eq.1") or {}
         private = await self.db.select_one("settings_private", "select=*&id=eq.1") or {}
         self.notifier.configure(private.get("ntfy_topic"), private.get("ntfy_server"))
@@ -406,7 +543,7 @@ class Bridge:
     async def sync_backend(self, private: dict, printers: dict[str, dict], active: list[dict]) -> None:
         """Apply the admin's print backend settings: (re)build Bambuddy and per-printer clients."""
         want_bambuddy = (private.get("print_backend") == "bambuddy" and bool(private.get("bambuddy_url"))
-                         and not self.s.force_mock)
+                         and not self.s.force_mock and self.s.print_backend != "lan")
         key = await self.bambuddy_key() if want_bambuddy else None
         if want_bambuddy and key:
             url = str(private["bambuddy_url"]).rstrip("/")
@@ -710,6 +847,10 @@ class Bridge:
             fresh = await self.db.select_one("print_requests", f"select=status&id=eq.{job['id']}")
             if not fresh or fresh["status"] != "approved":
                 return
+            if not self.lease_valid():
+                # failover in progress: leave the job approved for whichever bridge holds the lease
+                log.warning("[%s] not starting #%s: this bridge no longer holds the lease", pid, job["id"])
+                return
             await client.start_print(remote, int(design.get("plate") or 1),
                                      self.s.printers[pid].print_options, f"{job['maker_name']} - {design.get('name')}")
         except (PrinterError, SupabaseError, OSError) as e:
@@ -857,6 +998,24 @@ class Bridge:
     def reference_file(self, pid: str) -> Path:
         return self.s.data_dir / "reference" / f"{pid}.jpg"
 
+    async def load_reference(self, pid: str, row: dict) -> Optional[bytes]:
+        """The empty-plate reference image. Another bridge (failover) may have taken a newer one:
+        the copy in the snapshots bucket wins over a missing or older local file."""
+        f = self.reference_file(pid)
+        ref_at = parse_ts(row.get("reference_at"))
+        local_ok = f.exists() and (ref_at is None or
+                                   datetime.fromtimestamp(f.stat().st_mtime, timezone.utc) >= ref_at)
+        if not local_ok and row.get("reference_path"):
+            try:
+                data = await self.db.download("snapshots", row["reference_path"])
+                f.parent.mkdir(parents=True, exist_ok=True)
+                f.write_bytes(data)
+                log.info("[%s] fetched the empty-plate reference from Supabase", pid)
+                return data
+            except (SupabaseError, KeyError, OSError) as e:
+                log.warning("[%s] can't fetch the empty-plate reference: %s", pid, e)
+        return f.read_bytes() if f.exists() else None
+
     async def calibrate(self, pid: str, client: PrinterClient) -> None:
         try:
             jpeg = await client.get_snapshot()
@@ -903,8 +1062,7 @@ class Bridge:
             if job is None:
                 continue
             self._last_auto[pid] = time.monotonic()
-            ref = self.reference_file(pid)
-            checker = build_checker(cfg.auto_print.method, ref.read_bytes() if ref.exists() else None,
+            checker = build_checker(cfg.auto_print.method, await self.load_reference(pid, row),
                                     cfg.auto_print, self.s.anthropic_api_key, self.s.vision_model)
             decision = await evaluate_auto_print(client=client, printer_cfg=cfg, printer_row=row, settings=settings,
                                                  design=job.get("design"), request_id=job["id"], checker=checker,
@@ -968,11 +1126,16 @@ class Bridge:
             return
         self._last_heartbeat = t
         try:
-            await self.db.upsert("bridge_status", {
+            row = {
                 "id": 1, "last_seen": now_iso() if message != "stopped" else None,
                 "version": __version__, "mode": getattr(self, "mode", "?"), "dry_run": self.s.dry_run,
                 "message": message or ("realtime ok" if self.realtime and self.realtime.connected
-                                       else "polling (realtime reconnecting)")})
+                                       else "polling (realtime reconnecting)")}
+            if self.lease_supported:          # older databases don't have the failover columns
+                row["host"] = self.s.bridge_id
+                if self.s.print_backend == "lan":
+                    row["message"] += " · LAN backend forced on this machine"
+            await self.db.upsert("bridge_status", row)
         except SupabaseError as e:
             log.warning("heartbeat failed: %s", e)
 

@@ -66,3 +66,11 @@ export const BRIDGE_OFFLINE_AFTER_MS = 45_000;
 export function bridgeOnline(lastSeen: string | null, now = Date.now()): boolean {
   return !!lastSeen && now - Date.parse(lastSeen) < BRIDGE_OFFLINE_AFTER_MS;
 }
+
+/** A standby bridge (docs/fallback.md) that reported recently and isn't the active one: it takes over
+ *  by itself when the active bridge stops. Returns its name, or null. */
+export function standbyBridge(b: { host?: string | null; standby_host?: string | null; standby_seen?: string | null } | null,
+                              now = Date.now()): string | null {
+  if (!b?.standby_host || b.standby_host === b.host || !bridgeOnline(b.standby_seen ?? null, now)) return null;
+  return b.standby_host;
+}

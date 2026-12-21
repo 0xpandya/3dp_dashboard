@@ -15,6 +15,7 @@ PRINTER_<ID>_ACCESS_CODE (id upper-cased, '-' -> '_').
 from __future__ import annotations
 
 import os
+import socket
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -80,6 +81,16 @@ class PrinterConfig:
 
 
 @dataclass
+class PowerConfig:
+    """A smart plug or relay that powers a printer ([printers.<id>.power] in printers.toml)."""
+    type: str                              # 'shelly' (Gen2/Gen3 RPC) | 'shelly1' (Gen1) | 'tasmota' | 'tapo'
+    host: str
+    channel: int = 0                       # relay/switch number on multi-channel devices
+    username: str = ""                     # tapo: TP-Link account e-mail (or PLUG_TAPO_USERNAME)
+    password: str = ""                     # shelly with auth / tasmota web password / tapo (or env)
+
+
+@dataclass
 class Settings:
     supabase_url: str
     supabase_key: str                      # service-role key (LAN machine only!)
@@ -100,6 +111,10 @@ class Settings:
     anthropic_api_key: Optional[str] = None
     vision_model: str = "claude-opus-5-5"
     public_app_url: Optional[str] = None   # link added to notifications
+    # Failover (docs/fallback.md): every bridge sharing one Supabase project needs its own id.
+    bridge_id: str = "bridge"              # BRIDGE_ID, default: this machine's host name
+    lease_ttl_s: float = 30.0              # a standby takes over this long after the active bridge stops
+    print_backend: Optional[str] = None    # PRINT_BACKEND=lan: ignore the admins' Bambuddy setting here
 
 
 def _build_printer(pid: str, raw: dict[str, Any], force_mock: bool) -> PrinterConfig:
@@ -124,6 +139,38 @@ def _build_printer(pid: str, raw: dict[str, Any], force_mock: bool) -> PrinterCo
     if cfg.camera not in ("none", "jpeg6000", "rtsps"):
         raise ValueError(f"printer {pid}: camera must be none | jpeg6000 | rtsps")
     return cfg
+
+
+POWER_TYPES = ("shelly", "shelly1", "tasmota", "tapo")
+
+
+def load_power(path: Path) -> dict[str, PowerConfig]:
+    """Smart plugs per printer id. Passwords can stay in env: PLUG_<ID>_PASSWORD,
+    or PLUG_TAPO_USERNAME / PLUG_TAPO_PASSWORD for all Tapo plugs."""
+    with path.open("rb") as f:
+        data = tomllib.load(f)
+    out: dict[str, PowerConfig] = {}
+    for pid, raw in data.get("printers", {}).items():
+        p = raw.get("power")
+        if not p:
+            continue
+        kind = str(p.get("type", "")).lower()
+        if kind not in POWER_TYPES:
+            raise ValueError(f"printer {pid}: power.type must be one of {', '.join(POWER_TYPES)}")
+        if not p.get("host"):
+            raise ValueError(f"printer {pid}: power.host is required")
+        env = pid.upper().replace("-", "_")
+        user = os.environ.get(f"PLUG_{env}_USERNAME") or str(p.get("username", ""))
+        pw = os.environ.get(f"PLUG_{env}_PASSWORD") or str(p.get("password", ""))
+        if kind == "tapo":
+            user = user or os.environ.get("PLUG_TAPO_USERNAME", "")
+            pw = pw or os.environ.get("PLUG_TAPO_PASSWORD", "")
+            if not (user and pw):
+                raise ValueError(f"printer {pid}: Tapo plugs need the TP-Link account e-mail and password "
+                                 "(PLUG_TAPO_USERNAME / PLUG_TAPO_PASSWORD in .env)")
+        out[pid] = PowerConfig(type=kind, host=str(p["host"]), channel=int(p.get("channel", 0)),
+                               username=user, password=pw)
+    return out
 
 
 def load_printers(path: Path, force_mock: bool = False) -> dict[str, PrinterConfig]:
@@ -170,4 +217,7 @@ def load_settings() -> Settings:
         anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY") or None,
         vision_model=os.environ.get("VISION_MODEL", "claude-opus-5-5"),
         public_app_url=os.environ.get("PUBLIC_APP_URL") or None,
+        bridge_id=(os.environ.get("BRIDGE_ID") or socket.gethostname() or "bridge").strip()[:60],
+        lease_ttl_s=max(10.0, _env_float("BRIDGE_LEASE_TTL", 30.0)),
+        print_backend=(os.environ.get("PRINT_BACKEND") or "").strip().lower() or None,
     )
