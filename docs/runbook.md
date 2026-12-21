@@ -9,6 +9,8 @@ Keep this open on a phone or print it.
       (`journalctl -u quickprint-bridge -f` or `docker logs -f quickprint-bridge` shows `MQTT connected` for each printer).
 - [ ] Dashboard → **Printers**: every printer shows **Ready** with a fresh "Last report".
       If the top shows **"Print bridge offline"**, fix that first.
+- [ ] Fallback ready ([docs/fallback.md](fallback.md)): Printers page shows `standby <pc> ready`,
+      smart plugs ON, one laptop with Bambu Studio connected over LAN, SD card at each printer.
 - [ ] Test print one small design per printer end to end (request as a Maker, approve, collect).
 - [ ] **Catalog**: set the print-time filter for the event (e.g. ≤ 30 min), check the designs look right.
 - [ ] **Settings**: set a fresh event code, per-Maker limit, ntfy topic. Tap **Send test notification**;
@@ -44,10 +46,16 @@ Keep this open on a phone or print it.
 - Why didn't it auto-start? The P1S card shows the last decision, the camera image and every check
   (e.g. "bed is 41°C", "3.2% of the plate area differs", "last job stopped").
 
-## If the bridge goes offline
-- The dashboard shows **Print bridge offline**. Nothing starts or stops automatically.
-- Approvals, rejections and stops are saved and executed when the bridge returns.
+## If the bridge goes offline (Pi down)
+- With a standby bridge running, it takes over by itself within about 30 s and admins get
+  *🔁 Standby print bridge took over*. Carry on as normal; look at the Pi later.
+- Without one, the dashboard shows **Print bridge offline**. Nothing starts or stops automatically.
+  Approvals, rejections and stops are saved and executed when the bridge returns.
 - For anything urgent use the printer's own screen.
+- Printers off? Turn them on with their smart plugs: double-click `bridge\windows\printers-on.cmd`
+  on the venue PC, or the plug's own app.
+- Keep printing without Quick Print: Bambu Studio on a staff laptop on the printers' network
+  (LAN), or a microSD card. Steps in [docs/fallback.md](fallback.md).
 - Restart: `sudo systemctl restart quickprint-bridge` (or `docker restart quickprint-bridge`).
 
 ## After the event

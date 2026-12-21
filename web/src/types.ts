@@ -212,6 +212,10 @@ export interface BridgeStatus {
   mode: string | null;
   dry_run: boolean;
   message: string | null;
+  /** failover (docs/fallback.md): which machine is active, and the standby waiting to take over */
+  host?: string | null;
+  standby_host?: string | null;
+  standby_seen?: string | null;
 }
 
 export interface QueueEstimate {

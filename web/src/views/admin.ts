@@ -8,7 +8,7 @@ import { fmtWish, parseWish, recommend, versionsOf } from "../logic/filament";
 import { ding, unlockSound } from "../lib/sound";
 import { unlinkedBambuddy } from "../logic/bambuddy";
 import { fmtAgo, fmtDuration, fmtGrams, fmtTemp, fmtTime } from "../logic/format";
-import { ADMIN_STATUS_TONE, bridgeOnline, printerLabel, printerTone } from "../logic/status";
+import { ADMIN_STATUS_TONE, bridgeOnline, printerLabel, printerTone, standbyBridge } from "../logic/status";
 import { ipInNetworks, normaliseNetwork } from "../logic/net";
 import { toastUploaded, uploadForm } from "../lib/upload";
 
@@ -19,12 +19,23 @@ const uploadPills = (d?: Design | null) => d?.source === "upload"
 
 // ------------------------------------------------------------------ shared bits
 function bridgeBanner(b: BridgeStatus | null) {
+  const standby = standbyBridge(b);
   if (bridgeOnline(b?.last_seen ?? null)) {
     return b?.dry_run ? html`<div class="card banner warn" style="margin-bottom:var(--space-3)">Bridge is in DRY RUN mode: nothing will actually print.</div>` : "";
   }
   return html`<div class="card banner warn" role="alert" style="margin-bottom:var(--space-3)">
-    ⚠️ Print bridge offline (last seen ${fmtAgo(b?.last_seen)}). Approvals and stops are saved and run when it's back.
+    ⚠️ Print bridge${b?.host ? html` <b>${b.host}</b>` : ""} offline (last seen ${fmtAgo(b?.last_seen)}).
+    ${standby ? html`Standby bridge <b>${standby}</b> is taking over by itself (within about a minute).`
+      : html`Approvals and stops are saved and run when it's back. No standby bridge is running: see the fallback steps (smart plugs, Bambu Studio).`}
     For an urgent stop, use the printer's screen.</div>`;
+}
+
+/** Printers page: which machine drives the printers, and whether a standby is ready. */
+function bridgeLine(b: BridgeStatus | null) {
+  if (!b?.host || !bridgeOnline(b.last_seen ?? null)) return "";
+  const standby = standbyBridge(b);
+  return html`<p class="small muted" style="margin:0 0 var(--space-3)">Print bridge: <b>${b.host}</b> ·
+    ${standby ? html`standby <b>${standby}</b> ready` : "no standby bridge"}</p>`;
 }
 
 const thumb = (d?: Design | null) =>
@@ -400,6 +411,7 @@ export async function mountPrinters(ctx: Ctx) {
     ctx.main.innerHTML = html`
       <h1 class="sr-only">Printers</h1>
       ${bridgeBanner(bridge)}
+      ${bridgeLine(bridge)}
       ${bambuddy?.ok ? unlinkedBambuddy(printers.map((p) => ({ ...p, enabled: true })), bambuddy.printers).map(({ printer: b }) => html`
         <div class="card banner warn" style="margin-bottom:var(--space-3)">⚠️ Bambuddy's <b>${b.name}</b> (${b.model ?? "?"}) is
           ${b.connected ? (b.state ?? "connected").toLowerCase() : "offline"} but isn't linked to a printer here, so its prints don't show.

@@ -28,6 +28,8 @@ class FakeDB:
         self.storage: dict[str, bytes] = {}
         self.storage_created: dict[str, str] = {}   # "bucket/path" -> ISO time (default: long ago)
         self._ids = itertools.count(1)
+        self.lease = {"holder": None, "expires": 0.0}   # bridge_lease, times from time.time()
+        self.lease_missing = False                      # True: database without claim_bridge_lease()
 
     # --- seeding -------------------------------------------------------------
     def add(self, table: str, **row) -> dict:
@@ -143,6 +145,23 @@ class FakeDB:
 
     def public_url(self, bucket: str, path: str) -> str:
         return f"http://x/storage/v1/object/public/{bucket}/{path}"
+
+    async def rpc(self, fn: str, args: dict) -> Any:
+        import time
+        if self.lease_missing:
+            raise SupabaseError(f"POST /rest/v1/rpc/{fn}: 404 {{\"code\":\"PGRST202\"}}")
+        now = time.time()
+        if fn == "claim_bridge_lease":
+            l = self.lease
+            if l["holder"] in (None, args["p_holder"]) or l["expires"] < now:
+                l.update(holder=args["p_holder"], expires=now + args["p_ttl_s"])
+                return {"held": True, "holder": l["holder"]}
+            return {"held": False, "holder": l["holder"]}
+        if fn == "release_bridge_lease":
+            if self.lease["holder"] == args["p_holder"]:
+                self.lease["expires"] = now - 1
+            return None
+        raise NotImplementedError(fn)
 
     async def close(self) -> None:
         pass

@@ -59,6 +59,12 @@ class SupabaseClient:
         self._raise(r)
         return r.json()
 
+    async def rpc(self, fn: str, args: dict[str, Any]) -> Any:
+        """Call a Postgres function (POST /rest/v1/rpc/<fn>)."""
+        r = await self.http.post(f"{self.url}/rest/v1/rpc/{fn}", json=args)
+        self._raise(r)
+        return r.json() if r.content else None
+
     async def insert(self, table: str, row: dict[str, Any] | list[dict[str, Any]]) -> None:
         r = await self.http.post(f"{self.url}/rest/v1/{table}", json=row, headers={"Prefer": "return=minimal"})
         self._raise(r)

@@ -20,6 +20,15 @@ serial = "03900A000000000"
 access_code = ""                 # or PRINTER_A1_ACCESS_CODE in .env
 camera = "none"                  # A1 camera stream exists on some firmware: "jpeg6000" (TODO: verify on device)
 
+# Smart plug that powers this printer (optional, docs/fallback.md). Leave the printer's
+# rocker switch ON: it boots whenever the plug turns on.
+#   python -m quickprint_bridge.power on all --wait
+# type: "shelly" (Gen2/Gen3/Plus) | "shelly1" (Gen1) | "tasmota" | "tapo" (needs python-kasa)
+# [printers.a1.power]
+# type = "shelly"
+# host = "192.168.1.61"        # give the plug a DHCP reservation too
+# channel = 0                  # relay number on multi-relay devices
+
 [printers.a1.print_options]
 bed_leveling = true
 flow_cali = false
@@ -34,6 +43,10 @@ host = "192.168.1.52"
 serial = "0300AA000000000"
 access_code = ""
 camera = "none"
+
+# [printers.a1mini.power]
+# type = "tapo"                # login: PLUG_TAPO_USERNAME / PLUG_TAPO_PASSWORD in .env
+# host = "192.168.1.62"
 
 [printers.a1mini.print_options]
 bed_leveling = true
@@ -51,6 +64,10 @@ access_code = ""
 # If your firmware offers RTSPS (LAN Mode Liveview), use "rtsps" (needs ffmpeg). TODO: verify on device.
 camera = "jpeg6000"
 mock_fail_rate = 0.0             # mock only: e.g. 0.2 to rehearse failed prints
+
+# [printers.p1s.power]
+# type = "tasmota"
+# host = "192.168.1.63"
 
 [printers.p1s.print_options]
 bed_leveling = true

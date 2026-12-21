@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Printer fallback when the Pi is down ([docs/fallback.md](docs/fallback.md))
+- Standby bridge: run a second bridge (e.g. the venue PC) on the same Supabase project. Only the
+  holder of a database lease drives the printers; the standby takes over about 30 s after the
+  active one stops, and admins get a notification. The Printers page shows the active bridge and
+  whether a standby is ready. `PRINT_BACKEND=lan` lets a standby print directly when Bambuddy
+  lives on the Pi.
+- Smart-plug power control for the printers (Shelly, Tasmota, Tapo):
+  `python -m quickprint_bridge.power status|on|off`, and double-click scripts on Windows.
+- Windows autostart installer in the repo (`bridge/windows/`), now also turns sleep off.
+- Steps for printing from Bambu Studio over LAN, cloud mode, remote access and SD card.
+
+Upgrade: run `supabase/schema.sql`, then `supabase/policies.sql`, **before** starting a second
+bridge; then restart the bridge.
+
 ## Version 1 (1.0.0) - 2026-12-14
 
 First named release of Quick Print: the maker print web app (GitHub Pages + Supabase),

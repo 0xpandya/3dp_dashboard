@@ -23,6 +23,7 @@ alter table public.bridge_status   enable row level security;
 alter table public.join_attempts   enable row level security;
 alter table public.bridge_secrets  enable row level security;
 alter table public.bambuddy_status enable row level security;
+alter table public.bridge_lease    enable row level security;
 
 -- Start from a clean slate so this file can be re-run.
 do $$
@@ -110,6 +111,8 @@ revoke all on public.join_attempts from authenticated;
 -- the Bambuddy API key: never readable through the API, set via admin_set_bambuddy_key()
 revoke all on public.bridge_secrets from authenticated;
 revoke insert, update, delete on public.bambuddy_status from authenticated;
+-- bridge failover lease: bridges only (service role), via claim_bridge_lease()
+revoke all on public.bridge_lease from authenticated;
 
 -- Function execute rights -----------------------------------------------------
 -- Supabase's default privileges can grant every new function to anon and

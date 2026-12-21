@@ -286,6 +286,24 @@ select pg_temp.expect_error($$select public.write_audit('x', 'y', '{}')$$, 'perm
 select pg_temp.expect_error($$select public.request_guard()$$, 'permission denied');
 reset role;
 
+-- bridge failover lease: one holder at a time, takeover only after expiry
+select pg_temp.assert((public.claim_bridge_lease('pi', 30)->>'held')::boolean, 'pi gets the free lease');
+select pg_temp.assert((public.claim_bridge_lease('pi', 30)->>'held')::boolean, 'pi renews its lease');
+select pg_temp.assert(not (public.claim_bridge_lease('pc', 30)->>'held')::boolean, 'standby cannot take a live lease');
+select pg_temp.assert(public.claim_bridge_lease('pc', 30)->>'holder' = 'pi', 'standby sees who holds it');
+update public.bridge_lease set expires_at = now() - interval '1 second';
+select pg_temp.assert((public.claim_bridge_lease('pc', 30)->>'held')::boolean, 'standby takes an expired lease');
+select pg_temp.assert(not (public.claim_bridge_lease('pi', 30)->>'held')::boolean, 'old holder cannot grab it back');
+select public.release_bridge_lease('pi');   -- not the holder: no effect
+select pg_temp.assert(not (public.claim_bridge_lease('pi', 30)->>'held')::boolean, 'release by a non-holder does nothing');
+select public.release_bridge_lease('pc');
+select pg_temp.assert((public.claim_bridge_lease('pi', 30)->>'held')::boolean, 'released lease is free at once');
+select pg_temp.assert((select count(*) from public.audit_log where action = 'bridge.lease_acquired') = 3, 'lease changes are audited');
+set role authenticated;
+select pg_temp.expect_error($$select public.claim_bridge_lease('evil', 30)$$, 'permission denied');
+select pg_temp.expect_error($$select * from public.bridge_lease$$, 'permission denied');
+reset role;
+
 -- shared print-time filter cases (same file as the Python and TypeScript tests)
 \set cases `cat ../tests-shared/filter_cases.json`
 select pg_temp.assert(

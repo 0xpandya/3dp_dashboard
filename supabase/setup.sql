@@ -312,6 +312,62 @@ create table if not exists public.bridge_status (
   dry_run    boolean not null default false,
   message    text
 );
+-- which machine is the active bridge, and the standby that takes over if it stops (failover)
+alter table public.bridge_status add column if not exists host          text;
+alter table public.bridge_status add column if not exists standby_host  text;
+alter table public.bridge_status add column if not exists standby_seen  timestamptz;
+
+-- ---------------------------------------------------------------------------
+-- bridge_lease: only one bridge drives the printers at a time.
+-- Every bridge (e.g. the Pi and a standby PC) calls claim_bridge_lease() every
+-- few seconds. The holder keeps renewing it; another bridge only gets it once
+-- the holder has missed renewals for p_ttl_s seconds (Pi off, crashed, offline).
+-- Times come from the database clock, so the machines' clocks don't matter.
+-- Service role only (no policies, no grants to API roles).
+-- ---------------------------------------------------------------------------
+create table if not exists public.bridge_lease (
+  id           int primary key default 1 check (id = 1),
+  holder       text,
+  acquired_at  timestamptz,
+  expires_at   timestamptz
+);
+insert into public.bridge_lease (id) values (1) on conflict (id) do nothing;
+
+create or replace function public.claim_bridge_lease(p_holder text, p_ttl_s int default 30)
+returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  l public.bridge_lease;
+  ttl int := least(greatest(coalesce(p_ttl_s, 30), 5), 600);
+begin
+  if coalesce(trim(p_holder), '') = '' then
+    raise exception 'holder required';
+  end if;
+  insert into public.bridge_lease (id) values (1) on conflict (id) do nothing;
+  select * into l from public.bridge_lease where id = 1 for update;
+  if l.holder is null or l.holder = p_holder or l.expires_at is null or l.expires_at < now() then
+    update public.bridge_lease
+       set holder = p_holder,
+           acquired_at = case when l.holder is distinct from p_holder or l.expires_at < now()
+                              then now() else l.acquired_at end,
+           expires_at = now() + make_interval(secs => ttl)
+     where id = 1
+    returning * into l;
+    if l.acquired_at = now() then
+      perform public.write_audit('bridge.lease_acquired', 'bridge:' || p_holder, jsonb_build_object('ttl_s', ttl));
+    end if;
+    return jsonb_build_object('held', true, 'holder', l.holder, 'expires_at', l.expires_at);
+  end if;
+  return jsonb_build_object('held', false, 'holder', l.holder, 'expires_at', l.expires_at);
+end $$;
+
+-- A bridge that stops cleanly hands the lease over at once instead of letting it expire.
+create or replace function public.release_bridge_lease(p_holder text)
+returns void
+language sql security definer set search_path = public as $$
+  update public.bridge_lease set expires_at = now() - interval '1 second'
+   where id = 1 and holder = p_holder;
+$$;
 
 -- failed event-code attempts (brute-force protection for join_event)
 create table if not exists public.join_attempts (
@@ -1287,6 +1343,7 @@ alter table public.bridge_status   enable row level security;
 alter table public.join_attempts   enable row level security;
 alter table public.bridge_secrets  enable row level security;
 alter table public.bambuddy_status enable row level security;
+alter table public.bridge_lease    enable row level security;
 
 -- Start from a clean slate so this file can be re-run.
 do $$
@@ -1374,6 +1431,8 @@ revoke all on public.join_attempts from authenticated;
 -- the Bambuddy API key: never readable through the API, set via admin_set_bambuddy_key()
 revoke all on public.bridge_secrets from authenticated;
 revoke insert, update, delete on public.bambuddy_status from authenticated;
+-- bridge failover lease: bridges only (service role), via claim_bridge_lease()
+revoke all on public.bridge_lease from authenticated;
 
 -- Function execute rights -----------------------------------------------------
 -- Supabase's default privileges can grant every new function to anon and
